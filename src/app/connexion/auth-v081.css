@@ -21,11 +21,11 @@
 .n8-overline{margin-bottom:14px}
 .n8-authcard h1,.n8-resetcard h1{font-size:clamp(28px,2.8vw,36px);line-height:1.15;letter-spacing:-1.2px;font-weight:720;margin:0 0 12px}
 .n8-intro{color:#9ea1a8;font-size:13px;line-height:1.7;margin:0 0 30px}
-.n8-google{position:relative;width:100%;min-height:54px;display:flex;align-items:center;justify-content:center;gap:13px;border:1px solid #fff;border-radius:10px;background:#f4f5f6;color:#121317;font-size:13px;font-weight:750;transition:transform .16s,background .16s;cursor:pointer}
+.n8-google{position:relative;width:100%;min-height:54px;display:flex;align-items:center;justify-content:center;gap:13px;border:1px solid #747775;border-radius:10px;background:#fff;color:#1f1f1f;font-size:14px;font-weight:500;transition:transform .16s,background .16s;cursor:pointer}
 .n8-google:hover:not(:disabled){background:#fff;transform:translateY(-1px)}
 .n8-google>svg{position:absolute;right:17px}
 .n8-google:disabled{opacity:.65;cursor:wait}
-.n8-google-mark{width:24px;height:24px;display:grid;place-items:center;border:1.7px solid #27282c;border-radius:50%;color:#16171a;font-weight:800;font-size:15px}
+.n8-google-mark{width:24px;height:24px;display:grid;place-items:center;flex-shrink:0}
 .n8-divider{display:flex;align-items:center;gap:12px;margin:26px 0;color:#7e838d;font-size:11px;white-space:nowrap}
 .n8-divider:before,.n8-divider:after{content:"";height:1px;background:#2c2f33;flex:1}
 .n8-tabs{display:grid;grid-template-columns:1fr 1fr;gap:4px;padding:5px;border:1px solid #303238;background:#141518;border-radius:11px;margin-bottom:26px}

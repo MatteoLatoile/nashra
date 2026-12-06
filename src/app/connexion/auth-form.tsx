@@ -1,9 +1,10 @@
 'use client';
 
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ArrowRight, Check, CheckCircle2, Eye, EyeOff, LoaderCircle, LockKeyhole, Mail, ShieldCheck, UserRound, Building2, AlertCircle } from 'lucide-react';
 import { createClient } from '@/lib/supabase/client';
+import { authCallbackUrl } from '@/lib/auth-redirect';
 import { BillingFlowLoader } from '@/components/billing-flow-loader';
 import { trackNashraEvent } from '@/lib/analytics/events';
 
@@ -35,7 +36,7 @@ function friendlyError(error: unknown): string {
   return message || 'Une erreur est survenue. Réessayez.';
 }
 
-export default function AuthForm({ next = '/dashboard' }: { next?: string }) {
+export default function AuthForm({ next = '/dashboard', errorCode }: { next?: string; errorCode?: string }) {
   const router = useRouter();
   const [mode, setMode] = useState<Mode>('login');
   const [name, setName] = useState('');
@@ -46,16 +47,29 @@ export default function AuthForm({ next = '/dashboard' }: { next?: string }) {
   const [visible, setVisible] = useState(false);
   const [visibleConfirmation, setVisibleConfirmation] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [feedback, setFeedback] = useState('');
+  const [feedback, setFeedback] = useState(errorCode === 'validation' ? 'Le lien de confirmation est invalide ou a expiré. Réessayez.' : '');
+  const [googleFeedback, setGoogleFeedback] = useState(errorCode === 'google_cancelled'
+    ? 'Connexion Google annulée. Vous pouvez réessayer.'
+    : errorCode === 'google' ? 'La connexion Google a échoué. Réessayez ou utilisez votre adresse e-mail.' : '');
+  const googleInFlight = useRef(false);
+  const [googlePending, setGooglePending] = useState(false);
   const [good, setGood] = useState(false);
   const [awaitingConfirmation, setAwaitingConfirmation] = useState(false);
   const [existingAccount, setExistingAccount] = useState(false);
   const [leaving, setLeaving] = useState<'authentication' | 'payment' | null>(null);
 
   useEffect(() => {
-    if (new URLSearchParams(window.location.search).has('erreur')) {
-      setFeedback('Le lien de confirmation est invalide ou a expiré. Réessayez.');
+    // A browser back-navigation may restore the page from its back/forward cache.
+    function onPageShow(event: PageTransitionEvent) {
+      if (event.persisted && googleInFlight.current) {
+        googleInFlight.current = false;
+        setGooglePending(false);
+        setBusy(false);
+        setLeaving(null);
+      }
     }
+    window.addEventListener('pageshow', onPageShow);
+    return () => window.removeEventListener('pageshow', onPageShow);
   }, []);
 
   function changeMode(next: Mode) {
@@ -69,20 +83,29 @@ export default function AuthForm({ next = '/dashboard' }: { next?: string }) {
   }
 
   async function connectGoogle() {
-    if (busy) return;
+    if (busy || googleInFlight.current) return;
+    googleInFlight.current = true;
     setBusy(true);
+    setGooglePending(true);
+    setGoogleFeedback('');
     setFeedback('');
     setGood(false);
     setLeaving('authentication');
     try {
-      const { error } = await createClient().auth.signInWithOAuth({
+      const { data, error } = await createClient().auth.signInWithOAuth({
         provider: 'google',
-        options: { redirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}` },
+        options: {
+          redirectTo: authCallbackUrl(window.location.origin, next, 'google'),
+          skipBrowserRedirect: true,
+          queryParams: { prompt: 'select_account' },
+        },
       });
-      if (error) throw error;
-      // L'utilisateur est redirigé vers Google par Supabase.
-    } catch (error) {
-      setFeedback(friendlyError(error));
+      if (error || !data.url) throw new Error('OAuth initialization failed');
+      window.location.assign(data.url);
+    } catch {
+      setGoogleFeedback('La connexion Google est indisponible. Réessayez ou utilisez votre adresse e-mail.');
+      googleInFlight.current = false;
+      setGooglePending(false);
       setLeaving(null);
       setBusy(false);
     }
@@ -125,7 +148,7 @@ export default function AuthForm({ next = '/dashboard' }: { next?: string }) {
           email: email.trim(),
           password,
           options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback?next=${encodeURIComponent(next)}`,
+            emailRedirectTo: authCallbackUrl(window.location.origin, next, 'email'),
             data: { full_name: name.trim(), company_name: business.trim() },
           },
         });
@@ -189,11 +212,18 @@ export default function AuthForm({ next = '/dashboard' }: { next?: string }) {
   return (
     <div className="n8-auth">
       {leaving && <BillingFlowLoader step={leaving} title={leaving === 'payment' ? 'Connexion réussie, préparation de votre offre…' : 'Connexion sécurisée en cours…'} />}
-      <button type="button" className="n8-google" onClick={() => void connectGoogle()} disabled={busy}>
-        <span className="n8-google-mark" aria-hidden="true">G</span>
-        <span>{busy ? 'Connexion en cours…' : 'Continuer avec Google'}</span>
-        <ArrowRight size={17} aria-hidden="true" />
+      <button type="button" className="n8-google" onClick={() => void connectGoogle()} disabled={busy} aria-busy={googlePending}>
+        <span className="n8-google-mark" aria-hidden="true">
+          <svg viewBox="0 0 48 48" width="18" height="18" focusable="false">
+            <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.59l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5Z" />
+            <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.96c-.58 2.96-2.23 5.48-4.74 7.18l7.73 6C44.46 38.03 46.98 31.9 46.98 24.55Z" />
+            <path fill="#FBBC05" d="M10.53 28.59A14.41 14.41 0 0 1 9.75 24c0-1.59.28-3.13.77-4.59l-7.98-6.19A24 24 0 0 0 0 24c0 3.88.93 7.55 2.56 10.78l7.97-6.19Z" />
+            <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.91-5.8l-7.73-6C30.03 37.67 27.25 38.5 24 38.5c-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.5 42.62 14.61 48 24 48Z" />
+          </svg>
+        </span>
+        <span>{googlePending ? 'Connexion en cours…' : 'Continuer avec Google'}</span>
       </button>
+      {googleFeedback && <div className="n8-message bad" role="alert"><AlertCircle size={17} /><span>{googleFeedback}</span></div>}
 
       <div className="n8-divider"><span>ou continuer avec une adresse e-mail</span></div>
       <div className="n8-tabs" role="group" aria-label="Choisissez une action">

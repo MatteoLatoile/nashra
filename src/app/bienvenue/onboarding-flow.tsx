@@ -14,10 +14,11 @@ type Props = {
   initialCompany: string;
   initialEmail: string;
   userId: string;
+  nextAfterOnboarding: string;
 };
 type TelegramState = 'checking' | 'connected' | 'not-connected' | 'error';
 
-export function OnboardingFlow({ initialStep, initialName, initialCompany, initialEmail, userId }: Props) {
+export function OnboardingFlow({ initialStep, initialName, initialCompany, initialEmail, userId, nextAfterOnboarding }: Props) {
   const router = useRouter();
   const { locale } = useLanguage();
   const t = onboardingCopy[locale] || onboardingCopy.en;
@@ -100,7 +101,7 @@ export function OnboardingFlow({ initialStep, initialName, initialCompany, initi
         nashra_onboarding_step: step,
         nashra_onboarding_status: 'skipped',
       });
-      router.replace(path);
+      router.replace(path === '/dashboard' ? nextAfterOnboarding : path);
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : t.error);
@@ -120,7 +121,7 @@ export function OnboardingFlow({ initialStep, initialName, initialCompany, initi
         nashra_onboarding_status: 'completed',
         nashra_onboarding_finished_at: new Date().toISOString(),
       });
-      router.replace('/dashboard');
+      router.replace(nextAfterOnboarding);
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : t.error);

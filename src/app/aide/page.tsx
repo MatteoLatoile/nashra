@@ -50,7 +50,7 @@ export default function HelpPage() {
       <section className="nh-contact"><h2>Besoin d’aide supplémentaire ?</h2>
         {supportEmail ? <><p>Décrivez le problème, la page concernée et l’heure approximative. Ne transmettez jamais de code Telegram, mot de passe ou clé API.</p><a className="nh-button" href={`mailto:${supportEmail}?subject=${encodeURIComponent('Assistance Nashra')}`}>Contacter l’assistance</a></> : <p>L’adresse d’assistance n’est pas encore configurée. Vous pouvez consulter les rubriques ci-dessus depuis votre espace Nashra.</p>}
       </section>
-      <footer className="nh-footer"><Link href="/">Accueil</Link><Link href="/connexion">Mon compte</Link><span>Nashra n’est pas affilié à Telegram.</span></footer>
+      <footer className="nh-footer"><Link href="/">Accueil</Link><Link href="/connexion">Mon compte</Link><Link href="/confidentialite">Politique de confidentialité</Link><Link href="/conditions-utilisation">Conditions d’utilisation</Link><span>Nashra n’est pas affilié à Telegram.</span></footer>
     </div>
   </main>;
 }

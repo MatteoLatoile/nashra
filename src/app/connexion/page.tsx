@@ -4,16 +4,14 @@ import { redirect } from 'next/navigation';
 import { isSupabaseConfigured } from '@/lib/supabase/config';
 import { createClient } from '@/lib/supabase/server';
 import AuthForm from './auth-form';
+import { safeAuthNext } from '@/lib/auth-redirect';
 import './auth-v081.css';
 
 export const dynamic = 'force-dynamic';
 
-export default async function ConnexionPage({ searchParams }: { searchParams: Promise<{next?: string}> }) {
+export default async function ConnexionPage({ searchParams }: { searchParams: Promise<{next?: string; erreur?: string}> }) {
   const params = await searchParams;
-  const requested = params.next ?? '';
-  // Only accept a local billing path to prevent open redirects.
-  const next = /^\/abonnement\?checkout=(pro|business)&interval=(month|year)$/.test(requested)
-    ? requested : '/dashboard';
+  const next = safeAuthNext(params.next);
   const configured = isSupabaseConfigured();
   if (configured) {
     const supabase = await createClient();
@@ -42,9 +40,9 @@ export default async function ConnexionPage({ searchParams }: { searchParams: Pr
           <span className="n8-overline">ESPACE PERSONNEL</span>
           <h1>Bienvenue sur Nashra.</h1>
           <p className="n8-intro">Connectez-vous ou créez votre espace en quelques instants.</p>
-          {configured ? <AuthForm next={next} /> : <div className="n8-message bad">Supabase n'est pas configuré. Renseignez votre fichier .env.local pour activer la connexion.</div>}
+          {configured ? <AuthForm next={next} errorCode={params.erreur} /> : <div className="n8-message bad">Supabase n'est pas configuré. Renseignez votre fichier .env.local pour activer la connexion.</div>}
         </div>
-        <span className="n8-legal">Un seul compte. Vos annonces et campagnes au même endroit.</span>
+        <span className="n8-legal">Un seul compte. Vos annonces et campagnes au même endroit.<span style={{ display: "block", marginTop: 8 }}><Link href="/confidentialite" style={{ textDecoration: "underline" }}>Politique de confidentialité</Link>{" · "}<Link href="/conditions-utilisation" style={{ textDecoration: "underline" }}>Conditions d’utilisation</Link></span></span>
       </section>
     </div>
   </main>;
