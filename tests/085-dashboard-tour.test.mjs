@@ -1,0 +1,11 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+const read=p=>fs.readFileSync(new URL('../'+p, import.meta.url),'utf8');
+const tour=read('src/components/dashboard-tour.tsx');
+const steps=JSON.parse(tour.match(/const STEPS: readonly Step\[\] = ([\s\S]+?);\nconst COPY:/)[1]);
+const copy=JSON.parse(tour.match(/const COPY: Record<Locale, readonly \(readonly \[string,string\]\)\[\]> = ([\s\S]+?);\nconst CHAPTERS:/)[1]);
+test('085: every step has localized text and stable unique id',()=>{assert.equal(steps.length,20);assert.equal(new Set(steps.map(x=>x.id)).size,20);assert.deepEqual(Object.keys(copy).sort(),['ar','de','en','es','fil','fr','id','it','ru','tr','ur']);for(const rows of Object.values(copy)){assert.equal(rows.length,steps.length);for(const row of rows)assert.ok(row.length===2&&row.every(x=>typeof x==='string'&&x.trim()));}});
+test('085: read-only tour never clicks, opens editor or triggers Telegram operations',()=>{assert.doesNotMatch(tour,/\.click\(|dispatchEvent\(|fetch\(|MODAL_TRIGGERS|lastModal|show-recurrence/);assert.doesNotMatch(read('src/app/(dashboard)/campagnes/editor.tsx'),/nashra:tour:show-recurrence/);});
+test('085: all campaign steps use current page control; Telegram anchors exist',()=>{const campaign=read('src/app/(dashboard)/campagnes/page.tsx');const telegram=read('src/app/(dashboard)/telegram/page.tsx');assert.match(campaign,/data-tour="campaign-create"/);for(const attr of ['tg-account','tg-connect','tg-import','tg-destination'])assert.ok(telegram.includes('data-tour="'+attr+'"'));for(const id of ['campaign','campaign-ad','campaign-targets','campaign-time'])assert.equal(steps.find(x=>x.id===id).selector,'[data-tour="campaign-create"]');});
+test('085: updated version preserves existing user completion and replay',()=>{const gate=read('src/components/dashboard-tour-gate.tsx');for(const source of [tour,gate]){assert.match(source,/complete:v4:/);assert.match(source,/:v3:/);assert.match(source,/nashra:dashboard-tour:replay/);}assert.match(tour,/paused:/);});

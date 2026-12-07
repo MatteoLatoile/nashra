@@ -15,8 +15,8 @@ export function DashboardTourGate({ userEmail, ready }: { userEmail?: string; re
   useEffect(() => {
     if (!ready || pathname !== '/dashboard' || enabled) return;
     try {
-      const key = `nashra:dashboard-tour:complete:v3:${(userEmail || 'local').trim().toLowerCase()}`;
-      if (sessionStorage.getItem(PENDING_KEY) === '1' || localStorage.getItem(key) === null) setEnabled(true);
+      const key = `nashra:dashboard-tour:complete:v4:${(userEmail || 'local').trim().toLowerCase()}`;
+      if (sessionStorage.getItem(PENDING_KEY) === '1' || (localStorage.getItem(key) === null && localStorage.getItem(key.replace(':v4:', ':v3:')) === null)) setEnabled(true);
     } catch { /* If storage is blocked, the manual replay action still works. */ }
   }, [ready, pathname, userEmail, enabled]);
   useEffect(() => {

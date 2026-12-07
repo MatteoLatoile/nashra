@@ -1,472 +1,267 @@
 'use client';
-import { campaignFailure, queueNotices, readable, type Tone } from '@/lib/feedback';
-import { SearchableSelect, SearchableMultiSelect } from '@/components/searchable-select';
-
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { createPortal } from 'react-dom';
+import {useCallback,useEffect,useMemo,useRef,useState} from 'react';
 import Link from 'next/link';
-import { CalendarDays, ChevronLeft, ChevronRight, Clock3, Pause, Play, Plus, Trash2, AlertTriangle, Send, LoaderCircle } from 'lucide-react';
-import { Badge, EmptyState, Modal, PageHeader } from '@/components/ui';
-import { useConfirm } from '@/components/confirm-dialog';
-import { useApp, type AppData, type Campaign } from '@/lib/store';
-import { recurringOccurrences, localClockToISOString } from '@/lib/automation/recurrence';
-import { scheduleView } from '@/lib/automation/schedule-display';
-import { ScheduleVerification } from '@/components/schedule-verification';
-import './campaigns-v2.css';
+import {ArrowRight,CalendarDays,ChevronLeft,ChevronRight,CheckCircle2,Clock3,MoreHorizontal,Plus,Send,ShieldCheck,AlertTriangle} from 'lucide-react';
+import {Modal} from '@/components/ui';
+import {useConfirm} from '@/components/confirm-dialog';
+import {ScheduleVerification} from '@/components/schedule-verification';
+import {useApp,type Campaign,type AppData} from '@/lib/store';
+import {campaignStatus,type Job,type Rule} from '@/lib/automation/campaign-status';
+import {CampaignEditor,draftKey} from './editor';
+import './campaigns.css';
 
-const pad = (x: number) => String(x).padStart(2, '0');
-const key = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
-const localInput = (d: Date) => `${key(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-const formatDate = (v: string) => new Intl.DateTimeFormat('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }).format(new Date(v));
-const datesOf = (c: Campaign, from: number, to: number) => c.recurrence?.mode === 'interval'
-  ? recurringOccurrences(c.scheduledAt,c.recurrence,from,to,70)
-  : c.scheduledDates?.length ? c.scheduledDates : [c.scheduledAt];
-type QueueItem = { id: string; campaign_id: string; destination_id: string; status: string; scheduled_at: string; last_error?: string | null; telegram_message_id?: number | null; telegram_scheduled_ids?: number[] | null; attempted_at?: string | null };
-
-export default function CalendarPage() {
-  const { data, cloudMode, syncStatus, acceptServerWorkspace, notify } = useApp();
-  const confirm = useConfirm();
-  const [open, setOpen] = useState(false);
-  const [wizardStep, setWizardStep] = useState<1 | 2 | 3>(1);
-  const [campaignFilter, setCampaignFilter] = useState<'all' | 'attention' | 'active' | 'paused'>('all');
-  const [name, setName] = useState('');
-  const [announcementId, setAnnouncementId] = useState('');
-  const [destIds, setDestIds] = useState<string[]>([]);
-  const [date, setDate] = useState(() => localInput(new Date(Date.now() + 10 * 60_000)));
-  const [scheduleType,setScheduleType] = useState<'once' | 'interval'>('once');
-  const [intervalDays,setIntervalDays] = useState(2);
-  const [timeZone,setTimeZone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
-  const [untilDate,setUntilDate] = useState('');
-  const [recurringEnabled,setRecurringEnabled] = useState(false);
-  const [ruleProblems,setRuleProblems] = useState<Record<string,string>>({});
-  const [ruleStates,setRuleStates] = useState<Record<string,string>>({});
-  const [month, setMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
-  const [busy, setBusy] = useState(false);
-  const [runningAction, setRunningAction] = useState<{ id: string; action: 'pause' | 'resume' | 'delete' | 'repair' } | null>(null);
-  // Show errors and confirmations beside the campaign, not only at the top of the page.
-  const [cardFeedback, setCardFeedback] = useState<{ id: string; kind: Tone; text: string } | null>(null);
-  // NASHRA_040_SCHEDULE_PROGRESS — délai réel, verrou de double soumission.
-  const [scheduleElapsed, setScheduleElapsed] = useState(0);
-  const submitLock = useRef(false);
-  const safeRepairAttempts = useRef(new Set<string>());
-  const [autoRepairingId, setAutoRepairingId] = useState<string | null>(null);
-  const [severity, setSeverity] = useState<Tone>('warning');
-  const [error, setError] = useState('');
-  const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [statusLoaded, setStatusLoaded] = useState(false);
-  const [statusInitialized, setStatusInitialized] = useState(false);
-
-  useEffect(() => {
-    if (!busy || !open) return;
-    const startedAt = Date.now();
-    const timer = window.setInterval(() => {
-      setScheduleElapsed(Math.floor((Date.now() - startedAt) / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [busy, open]);
-
-  useEffect(() => {
-    const showRecurrence = () => setScheduleType('interval');
-    window.addEventListener('nashra:tour:show-recurrence',showRecurrence);
-    return () => window.removeEventListener('nashra:tour:show-recurrence',showRecurrence);
+type Snapshot={owner:string;jobs:Job[];rules:Rule[];enabled:boolean;connected:boolean|null;complete:boolean};
+type Editor={initial?:Campaign;duplicate?:Campaign;ad?:string};
+const initialSnapshot:Snapshot={owner:'',jobs:[],rules:[],enabled:false,connected:null,complete:false};
+const labelDate=(s:string)=>Number.isFinite(Date.parse(s))?new Intl.DateTimeFormat('fr-FR',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}).format(new Date(s)):'Horaire inconnu';
+const dayKey=(d:Date)=>[d.getFullYear(),d.getMonth()+1,d.getDate()].join('-');
+function frequency(c:Campaign){
+  if(c.recurrence?.mode==='interval')return c.recurrence.intervalDays===1?'Chaque jour':`Tous les ${c.recurrence.intervalDays} jours`;
+  if(c.recurrence?.mode==='weekly')return 'Chaque semaine';
+  return (c.scheduledDates?.length||0)>1?`${c.scheduledDates!.length} dates`:'Une seule fois';
+}
+async function get(path:string){
+  const response=await fetch(path,{cache:'no-store'});
+  if(!response.ok)throw new Error('Suivi indisponible.');
+  return response.json();
+}
+export default function CampaignsPage(){
+  const {data,cloudMode,syncStatus,acceptServerWorkspace,notify}=useApp();
+  const confirm=useConfirm();
+  const [snapshot,setSnapshot]=useState(initialSnapshot);
+  const [editor,setEditor]=useState<Editor|null>(null);
+  const [filter,setFilter]=useState('all');
+  const [resolution,setResolution]=useState<string|null>(null);
+  const [rename,setRename]=useState<{campaign:Campaign;name:string}|null>(null);
+  const [renameError,setRenameError]=useState('');
+  const [editOptions,setEditOptions]=useState<string|null>(null);
+  const [resolutionIntent,setResolutionIntent]=useState<'fix'|'delete'|'edit'|'resume'>('fix');
+  const [detail,setDetail]=useState<string|null>(null);
+  const [month,setMonth]=useState(()=>new Date(new Date().getFullYear(),new Date().getMonth(),1));
+  const [cardFeedback,setCardFeedback]=useState<{id:string;text:string}|null>(null);
+  const [runningAction,setRunningAction]=useState('');
+  const [draftAvailable,setDraftAvailable]=useState(false);
+  const lock=useRef(false);
+  const requestVersion=useRef(0);
+  const safeRepairAttempts=useRef(new Set<string>());
+  const autoCheckTimes=useRef(new Map<string,number>());
+  const autoCheckWindow=useRef<number[]>([]);
+  const autoCheckBusy=useRef(false);
+  const refresh=useCallback(async()=>{
+    const version=++requestVersion.current;
+    try{
+      const [first,rec,account]=await Promise.all([get('/api/automation/campaigns'),get('/api/automation/recurring'),
+        get('/api/telegram/user/status').catch(()=>({connected:null}))]);
+      const jobs:Job[]=[...first.jobs];let cursor=first.next;
+      while(cursor){
+        const page=await get('/api/automation/campaigns?after='+encodeURIComponent(cursor));
+        if(page.owner!==first.owner||page.next===cursor)throw new Error('Suivi interrompu.');
+        if(version!==requestVersion.current)return;
+        jobs.push(...page.jobs);cursor=page.next;
+      }
+      if(version===requestVersion.current)setSnapshot({owner:first.owner,jobs,rules:rec.rules,enabled:rec.enabled,connected:account.connected,complete:true});
+    }catch{if(version===requestVersion.current)setSnapshot(s=>({...s,complete:false}));}
   },[]);
-  const candidates = data.destinations.filter(d => d.authorized && /^-?\d{3,30}$/.test(d.handle));
-  const isPaused = (c: Campaign) => c.status === 'paused' || ruleStates[c.id] === 'paused';
-  const queueByCampaign = useMemo(() => {
-    const groups = new Map<string, QueueItem[]>();
-    for (const job of queue) {
-      const jobs = groups.get(job.campaign_id) ?? [];
-      jobs.push(job);
-      groups.set(job.campaign_id, jobs);
-    }
-    return groups;
-  }, [queue]);
-  const destinationNames = useMemo(() => Object.fromEntries(data.destinations.map(d => [d.id,d.name])), [data.destinations]);
-  const today = key(new Date());
-  const dayCells = useMemo(() => {
-    const first = new Date(month.getFullYear(), month.getMonth(), 1);
-    first.setDate(first.getDate() - (first.getDay() + 6) % 7);
-    return Array.from({ length: 42 }, (_, i) => new Date(first.getFullYear(), first.getMonth(), first.getDate() + i));
-  }, [month]);
-  const allEvents = useMemo(() => data.campaigns.flatMap(c => datesOf(c,month.getTime()-8*86_400_000,month.getTime()+52*86_400_000).filter(x => Number.isFinite(Date.parse(x)))
-    .map(at => ({ c, at, day: key(new Date(at)) }))), [data.campaigns,month]);
-  const eventsByDay = useMemo(() => {
-    const grouped = new Map<string, typeof allEvents>();
-    for (const event of allEvents) grouped.set(event.day, [...(grouped.get(event.day) ?? []), event]);
-    return grouped;
-  }, [allEvents]);
-
-  async function refreshQueue() {
-    try {
-      const [r, r2] = await Promise.all([
-        fetch('/api/automation/queue', { cache: 'no-store' }),
-        fetch('/api/automation/recurring', { cache: 'no-store' }),
-      ]);
-      if (!r.ok || !r2.ok) throw new Error('Diagnostic des programmations indisponible.');
-      const [json, info] = await Promise.all([
-        r.json() as Promise<{jobs?:QueueItem[]}>,
-        r2.json() as Promise<{enabled:boolean; rules:{id:string;status:string;last_problem:string|null}[]}>,
-      ]);
-      setQueue(Array.isArray(json.jobs) ? json.jobs : []);
-      setRecurringEnabled(info.enabled === true);
-      setRuleStates(Object.fromEntries((info.rules ?? []).map(x => [x.id,x.status])));
-      setRuleProblems(Object.fromEntries((info.rules ?? []).filter(x => x.last_problem).map(x => [x.id,x.last_problem!])));
-      setStatusLoaded(true);
-      setStatusInitialized(true);
-    } catch {
-      // Never show an optimistic green state when Telegram/Supabase cannot be checked.
-      setStatusLoaded(false);
-      setStatusInitialized(true);
-    }
+  useEffect(()=>{
+    if(!cloudMode)return;
+    void refresh();
+    const visible=()=>{if(!document.hidden)void refresh();};
+    const timer=setInterval(visible,30000);
+    document.addEventListener('visibilitychange',visible);
+    return()=>{requestVersion.current++;clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
+  },[cloudMode,refresh]);
+  useEffect(()=>{
+    if(!snapshot.owner||editor)return;
+    try{setDraftAvailable(!!localStorage.getItem(draftKey(snapshot.owner)));}catch{}
+    const ad=new URLSearchParams(window.location.search).get('annonce');
+    if(ad&&data.announcements.some(x=>x.id===ad)){setEditor({ad});history.replaceState(history.state,'','/campagnes');}
+  },[snapshot.owner,editor,data.announcements]);
+  const names=useMemo(()=>Object.fromEntries(data.destinations.map(d=>[d.id,d.name])),[data.destinations]);
+  const rows=useMemo(()=>{
+    const groups=new Map<string,Job[]>();
+    for(const job of snapshot.jobs){const list=groups.get(job.campaign_id)||[];list.push(job);groups.set(job.campaign_id,list);}
+    const rules=new Map(snapshot.rules.map(r=>[r.id,r]));
+    return data.campaigns.map(c=>{
+      const jobs=groups.get(c.id)||[],rule=rules.get(c.id);
+      return {c,jobs,rule,state:campaignStatus(c,jobs,rule,data.destinations,snapshot.complete,snapshot.enabled,Date.now(),snapshot.connected)};
+    }).sort((a,b)=>Number(b.state.phase==='review')-Number(a.state.phase==='review')||
+      (a.state.next?Date.parse(a.state.next.scheduled_at):Infinity)-(b.state.next?Date.parse(b.state.next.scheduled_at):Infinity)||
+      b.c.createdAt.localeCompare(a.c.createdAt));
+  },[data.campaigns,data.destinations,snapshot]);
+  const attention=rows.filter(r=>r.state.phase==='review').length;
+  const events=rows.flatMap(({c,jobs})=>jobs.filter(j=>['telegram_scheduled','approved'].includes(j.status)&&Date.parse(j.scheduled_at)>Date.now()).map(j=>({c,job:j})));
+  const upcoming=rows.filter(r=>r.state.next?.status==='telegram_scheduled').sort((a,b)=>Date.parse(a.state.next!.scheduled_at)-Date.parse(b.state.next!.scheduled_at))[0];
+  const visible=rows.filter(r=>filter==='all'||(filter==='review'?r.state.phase==='review':filter==='active'?['scheduled','waiting'].includes(r.state.phase):r.state.phase===filter));
+  const isPaused=(c:Campaign)=>c.status==='paused'||snapshot.rules.some(r=>r.id===c.id&&r.status==='paused');
+  async function mutate(c:Campaign,action:'pause'|'resume'|'delete'|'repair_safe'|'repair',automatic=false){
+    if(lock.current||!cloudMode||syncStatus!=='synced'||!snapshot.complete)return;
+    const row=rows.find(r=>r.c.id===c.id);
+    if(action==='resume'&&!row?.state.resume)return;
+    if(action==='delete'&&!row?.state.remove){actionFor(c,'delete');return;}
+    lock.current=true;
+    try{
+      if(!automatic&&!await confirm({title:action==='delete'?'Supprimer cette campagne ?':action==='resume'?'Reprendre les publications ?':action==='pause'?'Arrêter les prochaines publications ?':'Restaurer les réglages ?',
+        description:action==='delete'?'Les envois futurs seront annulés avant le retrait de la campagne. Les messages déjà publiés resteront dans Telegram.':action==='resume'?'Nashra préparera les prochains créneaux disponibles. Les créneaux passés resteront dans l’historique.':action==='pause'?'Nashra arrêtera les répétitions et vérifiera l’annulation des prochains messages.':'La configuration sera restaurée et la campagne restera en pause.',
+        item:c.name,confirmText:action==='delete'?'Supprimer':action==='resume'?'Reprendre':action==='pause'?'Arrêter':'Restaurer',tone:action==='delete'?'danger':'warning'}))return;
+      setRunningAction(c.id);setCardFeedback(null);
+      const recurring=c.recurrence?.mode==='interval';
+      const path=recurring?'recurring':c.nativeTelegram?'native-schedule':'calendar';
+      const response=await fetch('/api/automation/'+path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
+        action:!recurring&&c.nativeTelegram&&action==='delete'?'cancel':action,campaignId:c.id,confirmed:!automatic})});
+      const result=await response.json();
+      if(result.workspace)acceptServerWorkspace(result.workspace as AppData);
+      if(!result.ok||!response.ok)throw new Error(result.error);
+      if(result.partial&&!automatic)setCardFeedback({id:c.id,text:result.warning||'L’arrêt reste à confirmer. Ouvrez le suivi de la campagne.'});
+      else if(!automatic){notify(action==='delete'?'Campagne supprimée.':action==='resume'?'Reprise enregistrée.':action==='pause'?'Campagne en pause.':'Configuration restaurée.');if(resolution===c.id)setResolution(null);}
+    }catch(e){if(!automatic)setCardFeedback({id:c.id,text:e instanceof TypeError?'La connexion a été interrompue. Actualisez le suivi.':e instanceof Error?e.message:'Action interrompue.'});}
+    finally{lock.current=false;setRunningAction('');await refresh();}
   }
-  useEffect(() => {
-    void refreshQueue();
-    const timer = window.setInterval(() => { if (!document.hidden) void refreshQueue(); }, 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  // Repair only an already paused rule with safe, server-validated metadata.
-  // No Telegram scheduling, no automatic resume. A failed attempt is never retried
-  // in a loop during the same visit.
-  useEffect(() => {
-    if (!statusLoaded || !cloudMode || syncStatus !== 'synced' || busy || document.hidden) return;
-    const candidate = data.campaigns.find(c =>
-      c.recurrence?.mode === 'interval' && isPaused(c) &&
-      /Règle modifiée|désynchronis|absente de l.espace de travail/i.test(ruleProblems[c.id] ?? '') &&
-      !safeRepairAttempts.current.has(c.id));
-    if (!candidate) return;
-    safeRepairAttempts.current.add(candidate.id);
-    setAutoRepairingId(candidate.id);
-    void (async () => {
-      try {
-        const response = await fetch('/api/automation/recurring', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({action: 'repair_safe', campaignId: candidate.id}),
-        });
-        const result = await response.json();
-        if (!response.ok || !result?.ok) throw new Error(result?.error || 'Réparation automatique impossible.');
-        acceptServerWorkspace(result.workspace as AppData);
-        await refreshQueue();
-        setCardFeedback({id:candidate.id, kind:'info',text:'Configuration synchronisée automatiquement. La programmation reste en pause.'});
-      } catch {
-        // Keep the original pause and detailed manual repair path. No retries.
-      } finally {
-        setAutoRepairingId(current => current === candidate.id ? null : current);
-      }
-    })();
-    // One repair attempt per rule and page visit; failures remain paused.
-    // The candidate is selected from the latest loaded workspace.
+  useEffect(()=>{
+    if(!snapshot.complete||syncStatus!=='synced'||lock.current||editor||document.hidden)return;
+    const row=rows.find(({c,state})=>state.action==='repair'&&isPaused(c)&&!safeRepairAttempts.current.has(c.id));
+    if(row){safeRepairAttempts.current.add(row.c.id);void mutate(row.c,'repair_safe',true);}
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [statusLoaded, cloudMode, syncStatus, busy, ruleProblems, ruleStates, data.campaigns]);
-  // A calendar link from an announcement preselects that announcement without
-  // creating anything or granting publication permission automatically.
-  useEffect(() => {
-    const id = new URLSearchParams(window.location.search).get('annonce');
-    const ad = data.announcements.find(a => a.id === id);
-    if (!ad) return;
-    setAnnouncementId(ad.id);
-    setName(ad.title);
-    setDestIds([]);
-    setError('');
-    setDate(localInput(new Date(Date.now() + 10 * 60_000)));
-    setScheduleType('once'); setIntervalDays(2); setUntilDate('');
-    setWizardStep(2);
-    setOpen(true);
-    window.history.replaceState(window.history.state, '', '/campagnes');
-  }, [data.announcements]);
-  function newSchedule() {
-    const defaultAd = data.announcements[0];
-    setAnnouncementId(defaultAd?.id ?? '');
-    setName(defaultAd?.title ?? '');
-    setDestIds([]);
-    setError('');
-    setDate(localInput(new Date(Date.now() + 10 * 60_000)));
-    setScheduleType('once'); setIntervalDays(2); setUntilDate('');
-    setWizardStep(1);
-    setOpen(true);
-  }
-  async function send(action: 'schedule' | 'pause' | 'resume' | 'delete', campaign?: Campaign, reviewedInTelegram = false) {
-    setSeverity('warning');
-    if (!cloudMode || syncStatus !== 'synced') {
-      const text = 'Reprise impossible pour le moment : la synchronisation Supabase n’est pas terminée. Vérifie ta connexion puis réessaie.';
-      if (campaign) setCardFeedback({ id: campaign.id, kind: 'warning', text });
-      else setError('Attendez la synchronisation cloud avant de programmer.');
-      return;
-    }
-    if (busy || submitLock.current) return;
-    if (action === 'schedule' && scheduleType === 'once' && (!Number.isFinite(Date.parse(date)) || Date.parse(date) <= Date.now() + 180_000)) {
-      setError('Choisissez une date et une heure futures (au moins 3 minutes). Vérifiez aussi le jour affiché.');
-      return;
-    }
-    if (action === 'schedule') {
-      submitLock.current = true;
-      setScheduleElapsed(0);
-    }
-    setBusy(true); setError('');
-    if (campaign) setCardFeedback(null);
-    setRunningAction(campaign && action !== 'schedule' ? { id: campaign.id, action } : null);
-    try {
-      const isRecurringCreation = action === 'schedule' && scheduleType === 'interval';
-      const existingRecurring = campaign?.recurrence?.mode === 'interval';
-      const campaignPayload = action === 'schedule' ? {
-        id: crypto.randomUUID(), name: name.trim() || 'Publication', announcementId,
-        announcementIds: [announcementId], destinationIds: destIds, method: 'repost' as const,
-        scheduledAt: isRecurringCreation ? localClockToISOString(date,timeZone) : new Date(date).toISOString(),
-        scheduledDates: [isRecurringCreation ? localClockToISOString(date,timeZone) : new Date(date).toISOString()],
-        recurrence: isRecurringCreation ? {
-          mode: 'interval' as const, intervalDays, timeZone, until: untilDate || null,
-        } : undefined,
-        status: 'scheduled' as const, createdAt: new Date().toISOString(),
-      } : undefined;
-      const native = action === 'schedule' || (campaign?.nativeTelegram === true && action === 'delete');
-      const endpoint = isRecurringCreation || existingRecurring ? '/api/automation/recurring'
-        : native ? '/api/automation/native-schedule' : '/api/automation/calendar';
-      const mappedAction = isRecurringCreation ? 'create'
-        : campaign?.nativeTelegram && action === 'delete' && !existingRecurring ? 'cancel' : action;
-      const response = await fetch(endpoint, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ action: mappedAction, campaign: campaignPayload,
-          campaignId: campaign?.id, confirmed: true, reviewed: existingRecurring && action === 'resume' && reviewedInTelegram }),
-      });
-      const result = await response.json();
-      if (!result || typeof result.ok !== 'boolean') throw new SyntaxError('Unexpected end of JSON');
-      if (!response.ok || !result.ok) throw new Error(result.error || 'Programmation impossible.');
-      acceptServerWorkspace(result.workspace as AppData);
-      setOpen(false);
-      await refreshQueue();
-      if (result.partial || result.warning) {
-        const text = readable(result.warning || result.error, 'Certaines programmations restent à vérifier dans Telegram.');
-        if (campaign) setCardFeedback({ id: campaign.id, kind: 'warning', text });
-        else { setSeverity('warning'); setError(text); }
-      } else if (action === 'schedule' && result.scheduled > 0) {
-        notify(`${result.scheduled} programmation(s) acceptée(s) par Telegram.`);
-      } else {
-        if (campaign && action !== 'delete') setCardFeedback({
-          id: campaign.id,
-          kind: 'success',
-          text: action === 'resume' ? 'Reprise acceptée par Nashra. Contrôle les prochains créneaux dans Telegram.'
-            : 'Pause enregistrée. Les messages futurs déjà préparés ont été traités sans erreur signalée.',
+  },[rows,snapshot.complete,syncStatus,editor]);
+  // Proactive, read-only reconciliation: never creates or re-sends a Telegram message.
+  // At most three calls per 10 minutes, one per campaign during that window.
+  useEffect(()=>{
+    if(!snapshot.complete||snapshot.connected!==true||syncStatus!=='synced'||editor||autoCheckBusy.current||
+      typeof document==='undefined'||document.hidden||!navigator.onLine)return;
+    const now=Date.now();
+    autoCheckWindow.current=autoCheckWindow.current.filter(t=>now-t<600_000);
+    if(autoCheckWindow.current.length>=3)return;
+    const candidate=rows.find(r=>r.state.action==='verify'&&
+      now-(autoCheckTimes.current.get(r.c.id)||0)>=600_000);
+    if(!candidate)return;
+    autoCheckTimes.current.set(candidate.c.id,now);
+    autoCheckWindow.current.push(now);
+    autoCheckBusy.current=true;
+    void (async()=>{
+      try{
+        const response=await fetch('/api/automation/verify',{
+          method:'POST',headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({campaignId:candidate.c.id,action:'check'}),
         });
-        notify(readable(result.message, 'Calendrier mis à jour.'), action === 'schedule' ? 'info' : 'success');
-      }
-      // Telegram performs each pre-scheduled send; recurrent rules need daily server refill.
-    } catch (err) {
-      const notice = campaignFailure(err);
-      if (campaign) setCardFeedback({ id: campaign.id, kind: notice.tone, text: notice.text });
-      else { setSeverity(notice.tone); setError(notice.text); }
-      await refreshQueue();
-    } finally {
-      submitLock.current = false;
-      setBusy(false);
-      setRunningAction(null);
-    }
-  }
-  async function repairRule(c: Campaign) {
-    if (busy) return;
-    const yes = await confirm({
-      title:'Resynchroniser cette règle ?',
-      description:'Nashra restaurera la configuration initiale depuis la règle serveur, sans programmer ni envoyer de message. La règle restera en pause. Vérifiez toujours les messages futurs incertains dans Telegram.',
-      item:c.name, confirmText:'Réparer sans publier', tone:'warning',
-    });
-    if (!yes) return;
-    if (!cloudMode || syncStatus !== 'synced') {
-      setCardFeedback({id:c.id, kind:'warning', text:'Synchronisation cloud indisponible. Réessayez après le chargement.'});
-      return;
-    }
-    setBusy(true); setRunningAction({id:c.id,action:'repair'}); setCardFeedback(null);
-    try {
-      const response = await fetch('/api/automation/recurring', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({action:'repair',campaignId:c.id,confirmed:true}),
-      });
-      const result = await response.json();
-      if (!response.ok || !result?.ok) throw new Error(result?.error || 'Réparation impossible.');
-      acceptServerWorkspace(result.workspace as AppData);
-      await refreshQueue();
-      setCardFeedback({id:c.id,kind:'warning',text:result.warning || 'Règle resynchronisée. Vérifiez Telegram avant de reprendre.'});
-    } catch(err) {
-      const notice = campaignFailure(err);
-      setCardFeedback({id:c.id,kind:notice.tone,text:notice.text});
-    } finally { setBusy(false); setRunningAction(null); }
-  }
-  async function actionOn(c: Campaign, action: 'pause' | 'resume' | 'delete') {
-    if (busy) return;
-    const jobs = queueByCampaign.get(c.id) ?? [];
-    const needsReview = action === 'resume' && jobs.some(j => j.status === 'needs_review');
-    const unresolved = action === 'resume' && jobs.some(j => j.status === 'needs_review' || j.status === 'processing');
-    if (unresolved && jobs.some(j => Date.parse(j.scheduled_at) > Date.now())) {
-      setCardFeedback({ id:c.id, kind:'warning', text:'Impossible de reprendre automatiquement : vérifiez d’abord les publications encore incertaines ci-dessus pour éviter un doublon.' });
-      return;
-    }
-    const futureUncertain = action === 'resume' && jobs.some(j =>
-      (j.status === 'needs_review' || j.status === 'processing') && Date.parse(j.scheduled_at) > Date.now());
-    setCardFeedback({ id: c.id, kind: 'info', text: 'Confirme ou annule cette action dans la fenêtre de confirmation.' });
-    const yes = await confirm({
-      title: action === 'delete' ? 'Supprimer cette programmation ?' : action === 'pause' ? 'Mettre en pause ?' :
-        needsReview ? 'Avez-vous vérifié les messages dans Telegram ?' : 'Réactiver cette programmation ?',
-      description: futureUncertain
-        ? 'Attention : au moins un envoi FUTUR a un statut incertain. Vérifiez dans Telegram qu’aucun message n’est encore programmé pour ce créneau et annulez-le si nécessaire AVANT de reprendre. Une reprise sans contrôle peut provoquer un doublon.'
-        : needsReview
-          ? 'Certains envois passés restent incertains. Vérifiez le groupe et les messages programmés dans Telegram avant de confirmer. Nashra ne reprogrammera pas les envois passés.'
-          : c.nativeTelegram && action !== 'resume'
-            ? 'Nashra tentera d’annuler les messages futurs déjà enregistrés sur Telegram. Si l’annulation n’est pas confirmée, la programmation restera visible avec une alerte. Un message déjà parti ne peut pas être rappelé.'
-            : action === 'resume' ? 'Nashra préparera les prochains créneaux. Les envois passés ne seront pas renvoyés automatiquement.'
-              : 'Les publications en attente seront annulées. Une publication déjà en cours ne peut pas être rappelée.',
-      item: c.name,
-      confirmText: needsReview ? 'J’ai vérifié, reprendre' : action === 'delete' ? 'Supprimer' : action === 'pause' ? 'Mettre en pause' : 'Reprendre',
-      tone: action === 'delete' ? 'danger' : 'warning',
-    });
-    if (yes) await send(action, c, needsReview);
-    else setCardFeedback(prev => prev?.id === c.id ? null : prev);
-  }
-  const cloudHint = !cloudMode ? 'Connectez Nashra à Supabase pour programmer.' :
-    'Une programmation unique est exécutée par Telegram. Une répétition est préprogrammée plusieurs jours à l’avance et renouvelée par le Cron quotidien ; les messages sont espacés de 90 secondes entre groupes.';
+        if(response.ok)await refresh();
+      }catch{/* Network failure: the user can still open the guided resolution. */}
+      finally{autoCheckBusy.current=false;}
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  },[snapshot.complete,snapshot.connected,snapshot.jobs,rows,syncStatus,editor,refresh]);
+  const selected=rows.find(r=>r.c.id===detail);
+  const help=rows.find(r=>r.c.id===resolution);
+  const editChoice=rows.find(r=>r.c.id===editOptions);
+  const firstIssue=rows.find(r=>r.state.phase==='review');
+  const needsAttention=rows.filter(r=>r.state.phase==='review');
+  const create=<button type="button" data-tour="campaign-create" className="btn btn-primary nc-create" disabled={!snapshot.owner||!!runningAction||syncStatus!=='synced'} onClick={()=>setEditor({})}>
+    <Plus size={18}/>{draftAvailable?'Reprendre mon brouillon':'Nouvelle campagne'}
+  </button>;
+  const safeToEdit=syncStatus==='synced'&&snapshot.complete&&!runningAction;
+  function actionFor(c:Campaign,intent:'fix'|'delete'|'edit'|'resume'='fix'){setResolutionIntent(intent);setResolution(c.id);}
+  return <main className="nc-page">
+    <header className="nc-heading"><div><p className="nc-overline">VOS PUBLICATIONS TELEGRAM</p><h1>Campagnes</h1><p>Choisissez quoi publier et quand. Nashra s'occupe de la suite.</p></div>{create}</header>
 
-  const campaignStates = data.campaigns.map(c => ({ c, view: scheduleView({
-    paused: isPaused(c), recurring: c.recurrence?.mode === 'interval', nativeTelegram: c.nativeTelegram === true,
-    recurringEnabled, loaded: statusLoaded, loading: !statusInitialized,
-    jobs: queueByCampaign.get(c.id) ?? [], ruleProblem: ruleProblems[c.id], now: Date.now(),
-  }) }));
-  const attentionCount = campaignStates.filter(x => x.view.attention).length;
-  const activeCount = campaignStates.filter(x => !isPaused(x.c) && !x.view.attention).length;
-  const visibleCampaigns = campaignStates.filter(x => campaignFilter === 'all' ||
-    (campaignFilter === 'attention' && x.view.attention) ||
-    (campaignFilter === 'active' && !isPaused(x.c) && !x.view.attention) ||
-    (campaignFilter === 'paused' && isPaused(x.c))
-  ).sort((a,b) => Number(b.view.attention) - Number(a.view.attention) || a.c.scheduledAt.localeCompare(b.c.scheduledAt));
-  const canGoStep2 = Boolean(announcementId && data.announcements.some(a => a.id === announcementId));
-  const maxDestinations = scheduleType === 'interval' ? 10 : 5;
-  const canGoStep3 = destIds.length > 0 && destIds.length <= maxDestinations;
-  const canSubmit = canGoStep2 && canGoStep3 && !busy && cloudMode && syncStatus === 'synced' &&
-    (scheduleType !== 'interval' || recurringEnabled) && Number.isFinite(Date.parse(date)) &&
-    Date.parse(date) > Date.now() + 180_000;
+    {!cloudMode?<section className="nc-service" role="status"><span className="nc-service-icon"><ShieldCheck size={23}/></span><div><strong>Connectez-vous pour commencer</strong><p>Vos campagnes sont liées à votre compte Nashra.</p></div><Link className="nc-primary-link" href="/connexion">Se connecter <ArrowRight size={16}/></Link></section>:
+    snapshot.connected===false?<section className="nc-service nc-service-warn" role="status"><span className="nc-service-icon"><AlertTriangle size={23}/></span><div><strong>Reliez votre Telegram une seule fois</strong><p>Vous pourrez ensuite programmer vos annonces depuis cette page.</p></div><Link className="nc-primary-link" href="/telegram">Connecter Telegram <ArrowRight size={16}/></Link></section>:
+    !snapshot.complete?<section className="nc-service nc-service-warn" role="status"><span className="nc-service-icon"><Clock3 size={23}/></span><div><strong>On vérifie vos programmations</strong><p>Les informations sont temporairement indisponibles. Aucune relance de message n'est effectuée.</p></div><button className="nc-primary-link" type="button" onClick={()=>void refresh()}>Réessayer <ArrowRight size={16}/></button></section>:
+    syncStatus!=='synced'?<section className="nc-service" role="status"><span className="nc-service-icon"><Clock3 size={23}/></span><div><strong>Synchronisation en cours</strong><p>Vos campagnes restent visibles. Les modifications reprendront après synchronisation.</p></div></section>:
+    firstIssue?<section className="nc-service nc-service-warn" role="status"><span className="nc-service-icon"><AlertTriangle size={23}/></span><div><strong>{needsAttention.length} campagne{needsAttention.length>1?'s':''} a besoin de votre aide</strong><p>Nashra a suspendu les relances risquées. Nous allons vous guider pour régler le problème sans publier deux fois.</p></div><button className="nc-primary-link" type="button" onClick={()=>actionFor(firstIssue.c)}>Résoudre maintenant <ArrowRight size={16}/></button></section>:
+    upcoming?<section className="nc-service nc-service-ok" role="status"><span className="nc-service-icon"><CheckCircle2 size={23}/></span><div><strong>Vos publications sont programmées</strong><p>Prochain envoi confirmé pour le <b>{labelDate(upcoming.state.next!.scheduled_at)}</b> · {names[upcoming.state.next!.destination_id]||'Groupe sélectionné'}.</p></div><span className="nc-service-side">Vous n'avez rien à faire</span></section>:
+    rows.length?<section className="nc-service" role="status"><span className="nc-service-icon"><ShieldCheck size={23}/></span><div><strong>Vos campagnes sont enregistrées</strong><p>Aucune prochaine programmation n'est confirmée pour le moment. Nashra garde leur état sous surveillance.</p></div></section>:null}
 
-  return <>
-    <PageHeader eyebrow="VOS PUBLICATIONS TELEGRAM" title="Campagnes" description="Préparez une annonce, choisissez vos groupes et laissez Nashra s'occuper de la programmation." actions={<button className="btn btn-primary" onClick={newSchedule}><Plus size={16}/> Nouvelle campagne</button>}/>
-    <section className="nashra-campaign-overview" aria-label="Résumé de vos campagnes">
-      <div><span>À suivre</span><strong>{data.campaigns.length}</strong><small>campagnes au total</small></div>
-      <div className={attentionCount ? 'needs-help' : ''}><span>Votre attention</span><strong>{statusLoaded ? attentionCount : '—'}</strong><small>{!statusLoaded ? 'Vérification indisponible' : attentionCount ? 'Une action peut être nécessaire' : 'Rien à vérifier actuellement'}</small></div>
-      <div><span>Sans alerte</span><strong>{statusLoaded ? activeCount : '—'}</strong><small>campagnes non suspendues</small></div>
-    </section>
-    {attentionCount > 0 && statusLoaded && <div className="nashra-campaign-alert" role="status"><AlertTriangle size={20}/><div><strong>{attentionCount} campagne{attentionCount > 1 ? 's' : ''} à vérifier</strong><p>Nashra a détecté des publications nécessitant une confirmation. Elles apparaissent en premier. Aucune relance incertaine ne sera effectuée automatiquement.</p></div><button type="button" onClick={() => setCampaignFilter('attention')}>Voir les campagnes</button></div>}
-    {!cloudMode && <div className="notice-row notice-dark"><AlertTriangle size={19}/><div><strong>Connexion nécessaire</strong><span>La synchronisation de votre compte doit être disponible avant de créer une campagne.</span></div></div>}
-    {error && <p className={`feedback-box feedback-${severity}`} role={severity === 'error' ? 'alert' : 'status'}>{error}</p>}
-    <div className="nashra-campaign-primary">
-      <section className="nashra-campaign-list" aria-label="Campagnes">
-        <div className="nashra-campaign-list-head"><div><h2>Vos campagnes</h2><p>Retrouvez leur état et la prochaine action utile.</p></div><div className="nashra-campaign-filters" role="group" aria-label="Filtrer les campagnes">
-          {([['all','Toutes'],['attention','À vérifier'],['active','En cours'],['paused','En pause']] as const).map(([value,label]) => <button key={value} type="button" aria-pressed={campaignFilter === value} onClick={() => setCampaignFilter(value)}>{label}</button>)}
-        </div></div>
-        {data.campaigns.length === 0 ? <div className="nashra-campaign-empty"><EmptyState icon={<CalendarDays size={24}/>} title="Votre première campagne en quelques clics" description="Choisissez une annonce, vos groupes et un horaire. Nashra vous guide pour le reste." action={<button className="btn btn-primary" onClick={newSchedule}>Créer ma première campagne</button>}/></div> :
-          visibleCampaigns.length === 0 ? <div className="nashra-campaign-empty"><p>Aucune campagne dans cette catégorie.</p><button type="button" className="btn btn-secondary" onClick={() => setCampaignFilter('all')}>Voir toutes les campagnes</button></div> :
-          visibleCampaigns.map(({c}) => {
-            const queued = queueByCampaign.get(c.id) ?? [];
-            const notices = queueNotices(queued);
-            const state = scheduleView({ paused: isPaused(c), recurring: c.recurrence?.mode === 'interval',
-              nativeTelegram: c.nativeTelegram === true, recurringEnabled, loaded: statusLoaded, loading: !statusInitialized,
-              jobs: queued, ruleProblem: ruleProblems[c.id], now: Date.now() });
-            const currentOperation = runningAction?.id === c.id ? runningAction.action : null;
-            return <article className={`n40-item nashra-campaign-card ${state.attention ? 'nashra-campaign-card-attention' : ''}`} key={c.id} aria-busy={Boolean(currentOperation)}>
-              <div className="n40-item-head"><strong>{c.name}</strong><Badge tone={state.tone}>{state.attention ? 'Action nécessaire' : isPaused(c) ? 'En pause' : state.label}</Badge></div>
+    {rows.length>0?<section className="nc-section" aria-label="Vos campagnes">
+      <div className="nc-section-head"><div><h2>Vos campagnes <span>{rows.length}</span></h2><p>Les situations qui demandent votre aide apparaissent d'abord.</p></div>
+      {rows.length>5&&<div className="nc-filters" aria-label="Filtrer les campagnes">{[['all','Toutes'],['review','À résoudre'],['active','En cours'],['paused','En pause']].map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</div>}</div>
+      <div className="nc-campaigns">
+      {visible.map(({c,jobs,state})=>{
+        const blocked=!safeToEdit;
+        const recurring=c.recurrence?.mode==='interval';
+        const canPause=!isPaused(c)&&state.phase!=='ended'&&(recurring||!c.nativeTelegram);
+        const canResume=isPaused(c)&&state.phase!=='ended';
+        const warning=state.phase==='review';
+        return <article className={`nc-campaign${warning?' nc-campaign-warn':''}`} key={c.id} aria-busy={runningAction===c.id}>
+          <div className="nc-campaign-top"><div className="nc-campaign-title"><span className={`nc-status nc-status-${state.phase}`}>{state.label}</span><h3>{c.name}</h3></div>
+            <details className="nc-menu"><summary aria-label={'Actions de '+c.name}><MoreHorizontal size={21}/></summary><div onClick={e=>{const menu=e.currentTarget.closest('details');if(menu)menu.open=false;}}>
+              <button type="button" disabled={blocked} onClick={()=>setEditOptions(c.id)}>Modifier la campagne</button>
+              <button type="button" disabled={blocked} onClick={()=>setEditor({duplicate:c})}>Dupliquer la campagne</button>
+              {canPause&&<button type="button" disabled={blocked} onClick={()=>void mutate(c,'pause')}>Mettre en pause</button>}
+              {canResume&&<button type="button" disabled={blocked} onClick={()=>state.resume?void mutate(c,'resume'):actionFor(c,'resume')}>{state.resume?'Reprendre les publications':'Vérifier avant de reprendre'}</button>}
+              <button type="button" onClick={()=>setDetail(c.id)}>Voir le suivi</button>
+              <button type="button" className="nc-danger-action" disabled={blocked} onClick={()=>state.remove?void mutate(c,'delete'):actionFor(c,'delete')}>Supprimer la campagne</button>
+            </div></details></div>
+          <p className="nc-summary"><Send size={15}/><span>{c.destinationIds.length} groupe{c.destinationIds.length>1?'s':''} ou canal{c.destinationIds.length>1?'ux':''}</span><span className="nc-dot">·</span><Clock3 size={15}/><span>{frequency(c)}</span></p>
+          {warning?<div className="nc-campaign-bottom"><p>{state.message||'Une vérification est nécessaire avant de continuer.'}</p><button className="nc-main-action" type="button" disabled={blocked} onClick={()=>actionFor(c)}>Résoudre <ArrowRight size={17}/></button></div>:
+            state.next?<div className="nc-campaign-bottom"><p>{state.next.status==='telegram_scheduled'?'Prochaine publication programmée':'Prochain créneau en préparation'} : <strong>{labelDate(state.next.scheduled_at)}</strong></p><button className="nc-subtle-action" type="button" onClick={()=>setDetail(c.id)}>Voir le suivi <ArrowRight size={16}/></button></div>:
+            <div className="nc-campaign-bottom"><p>{state.phase==='ended'?(state.label==='Annulée'?'Cette campagne a été annulée. Aucun nouvel envoi n’est prévu.':'Cette campagne est terminée. Aucune autre publication n’est prévue.'):state.message||(state.phase==='paused'?'Cette campagne est en pause.':'Nashra surveille les prochaines publications.')}</p>
+              {state.resume?<button className="nc-main-action" type="button" disabled={blocked} onClick={()=>void mutate(c,'resume')}>Réactiver <ArrowRight size={16}/></button>:
+              state.action&&!(state.phase==='waiting'&&state.action==='verify')?<button className="nc-subtle-action" type="button" disabled={blocked} onClick={()=>actionFor(c)}>Que faire ? <ArrowRight size={16}/></button>:null}</div>}
+          {runningAction===c.id&&<p className="nc-inline-feedback" role="status">Mise à jour en cours…</p>}
+          {cardFeedback?.id===c.id&&<p className="nc-inline-feedback" role="status" aria-live="polite">{cardFeedback.text}</p>}
+        </article>;
+      })}
+      {visible.length===0&&<p className="nc-empty-filter">Aucune campagne dans cette vue. <button onClick={()=>setFilter('all')}>Voir toutes les campagnes</button></p>}
+      </div>
+    </section>:<section className="nc-empty"><span><Send size={26}/></span><h2>Votre première campagne commence ici</h2><p>Une annonce, quelques groupes et un horaire. C'est tout ce dont Nashra a besoin.</p>{create}</section>}
 
+    {!!rows.length&&<details className="nc-calendar"><summary><CalendarDays size={18}/> Consulter le calendrier <ChevronRight size={17}/></summary><p className="nc-calendar-caption">Seules les programmations confirmées ou en attente d'exécution apparaissent ici. Le calendrier ne prouve pas qu'un message a été publié.</p><div className="nc-month"><button aria-label="Mois précédent" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()-1,1))}><ChevronLeft/></button><strong>{month.toLocaleDateString('fr-FR',{month:'long',year:'numeric'})}</strong><button aria-label="Mois suivant" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()+1,1))}><ChevronRight/></button></div>
+      <div className="nc-grid">{['Lu','Ma','Me','Je','Ve','Sa','Di'].map(v=><b key={v}>{v}</b>)}{Array.from({length:42},(_,i)=>{const d=new Date(month.getFullYear(),month.getMonth(),1-(month.getDay()+6)%7+i);
+      const day=events.filter(e=>dayKey(new Date(e.job.scheduled_at))===dayKey(d));return <div key={i} data-outside={d.getMonth()!==month.getMonth()}><small>{d.getDate()}</small>{[...new Set(day.map(e=>e.c))].map(c=><button key={c.id} onClick={()=>setDetail(c.id)}>{c.name}</button>)}</div>;})}</div></details>}
 
-              <p><Clock3 size={13}/>{c.recurrence?.mode === 'interval'
-                ? `Tous les ${c.recurrence.intervalDays} jour${c.recurrence.intervalDays > 1 ? 's' : ''} à ${new Intl.DateTimeFormat('fr-FR',{hour:'2-digit',minute:'2-digit',timeZone:c.recurrence.timeZone}).format(new Date(c.scheduledAt))} (${c.recurrence.timeZone})`
-                : formatDate(c.scheduledAt)}</p>
-              <p><Send size={13}/>{c.destinationIds.length} destination{c.destinationIds.length > 1 ? 's' : ''}</p>
-              {state.attention && <div className="n52-compact-warning" role="status">
-                <AlertTriangle size={16} aria-hidden="true" />
-                <div><strong>{isPaused(c) ? 'En pause — un contrôle reste nécessaire' : 'Une publication reste à vérifier'}</strong>
-                  <p>{isPaused(c)
-                    ? 'Nashra a suspendu les répétitions. Un message peut encore être prévu dans Telegram.'
-                    : 'Nashra ne peut pas encore confirmer le résultat de cet envoi.'}</p>
-                </div>
-              </div>}
-              {state.attention && <ScheduleVerification campaignId={c.id} jobs={queued} destinations={destinationNames} originalHandles={c.destinationHandles} onChanged={refreshQueue}/>}
-              {autoRepairingId === c.id && <p className="n48-operation-status" role="status" aria-live="polite">
-                <LoaderCircle className="n48-spin" size={15} aria-hidden="true" />Synchronisation de la configuration en cours…
-              </p>}
-              {currentOperation && <p className="n48-operation-status" role="status" aria-live="polite">
-                <LoaderCircle className="n48-spin" size={15} aria-hidden="true" />
-                {currentOperation === 'delete' ? 'Suppression en cours — vérification de Telegram…' :
-                  currentOperation === 'pause' ? 'Mise en pause et annulation en cours…' : currentOperation === 'repair' ? 'Synchronisation de la règle en cours — aucun envoi Telegram…' : 'Reprise de la programmation en cours…'}
-              </p>}
-              <div className="n40-item-actions">
-                {(c.recurrence?.mode === 'interval' || !c.nativeTelegram) && <button type="button" disabled={busy || (isPaused(c) && queued.some(j => (j.status === 'needs_review' || j.status === 'processing') && Date.parse(j.scheduled_at) > Date.now()))} onClick={() => void actionOn(c, isPaused(c) ? 'resume' : 'pause')}>
-                  {currentOperation === (isPaused(c) ? 'resume' : 'pause')
-                    ? <LoaderCircle size={14} className="n48-spin" aria-hidden="true" />
-                    : isPaused(c) ? <Play size={14} /> : <Pause size={14} />}
-                  {currentOperation === 'resume' ? 'Reprise…' : currentOperation === 'pause' ? 'Pause…' : isPaused(c) ? 'Reprendre' : 'Pause'}
-                </button>}
-                <button type="button" disabled={busy} onClick={() => void actionOn(c, 'delete')}>
-                  {currentOperation === 'delete' ? <LoaderCircle size={14} className="n48-spin" aria-hidden="true" /> : <Trash2 size={14} />}
-                  {currentOperation === 'delete' ? 'Suppression…' : 'Supprimer'}
-                </button>
-              </div>
-              {cardFeedback?.id === c.id && <p className={`feedback-box feedback-${cardFeedback.kind}`} role={cardFeedback.kind === 'error' ? 'alert' : 'status'} aria-live="polite" style={{ marginTop: 12 }}>
-                {cardFeedback.text}
-              </p>}
-              <details className="n46-details">
-                <summary>Voir les détails techniques</summary>
-                <p>Début : {formatDate(c.scheduledAt)}</p>
-                <p>Telegram : {state.confirmedFuture} message{state.confirmedFuture > 1 ? 's' : ''} futur{state.confirmedFuture > 1 ? 's' : ''} confirmé{state.confirmedFuture > 1 ? 's' : ''} dans la file Nashra.</p>
-                {notices.length ? <ul>{notices.map(n => <li key={n.text}>{n.text}</li>)}</ul>
-                  : <p>Aucun historique de livraison disponible pour cette programmation.</p>}
-                {ruleProblems[c.id] && <p>Dernier diagnostic : {readable(ruleProblems[c.id], 'À vérifier dans Telegram.')}</p>}
-                {c.recurrence?.mode === 'interval' && isPaused(c) &&
-                  /Règle modifiée|désynchronis|absente de l.espace de travail/i.test(ruleProblems[c.id] ?? '') &&
-                  <button type="button" className="n48-verify-btn" disabled={busy} onClick={() => void repairRule(c)}>
-                    {currentOperation === 'repair' ? <LoaderCircle size={14} className="n48-spin" aria-hidden="true"/> : <AlertTriangle size={14}/>}
-                    {currentOperation === 'repair' ? 'Réparation…' : 'Tenter une réparation manuelle'}
-                  </button>}
-                <p>Ces compteurs reflètent la base Nashra, pas une garantie de livraison dans Telegram.</p>
-              </details>
-            </article>;
-          })}
-      </section>
-      <details className="nashra-campaign-calendar-details"><summary><CalendarDays size={17}/> Afficher le calendrier des publications</summary>
-        <section className="n40-calendar" aria-label="Calendrier des publications">
-          <div className="n40-month"><strong>{new Intl.DateTimeFormat('fr-FR', { month: 'long', year: 'numeric' }).format(month)}</strong><div>
-            <button aria-label="Mois précédent" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth()-1, 1))}><ChevronLeft size={17}/></button>
-            <button onClick={() => setMonth(new Date(new Date().getFullYear(), new Date().getMonth(), 1))}>Aujourd’hui</button>
-            <button aria-label="Mois suivant" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth()+1, 1))}><ChevronRight size={17}/></button>
-          </div></div>
-          <div className="n40-days">{['L','M','M','J','V','S','D'].map((w,i) => <span key={i}>{w}</span>)}</div>
-          <div className="n40-grid">{dayCells.map(d => { const events = eventsByDay.get(key(d)) ?? []; return <div key={key(d)} className={`n40-day ${d.getMonth() !== month.getMonth() ? 'outside' : ''} ${key(d) === today ? 'today' : ''}`}><span>{d.getDate()}</span>{events.slice(0,2).map(x => <small key={x.c.id+x.at} className={isPaused(x.c) ? 'paused' : ''} title={x.c.name}>{x.c.name}</small>)}{events.length > 2 && <em>+{events.length - 2}</em>}</div>; })}</div>
-        </section>
-      </details>
-    </div>
-    {open && <Modal title="Créer une campagne" subtitle="Trois choix simples. Vous pourrez toujours revenir en arrière." onClose={() => !busy && !submitLock.current && setOpen(false)}>
-      <form className="form-stack nashra-campaign-wizard" aria-busy={busy} onSubmit={e => { e.preventDefault(); if (wizardStep < 3) { if (wizardStep === 1 && canGoStep2) setWizardStep(2); else if (wizardStep === 2 && canGoStep3) setWizardStep(3); return; } if (canSubmit) void send('schedule'); }}>
-        <div className="nashra-wizard-progress" aria-label={`Étape ${wizardStep} sur 3`}>{([1,2,3] as const).map(n => <span key={n} className={n <= wizardStep ? 'current' : ''}>{n === 1 ? 'Annonce' : n === 2 ? 'Groupes' : 'Horaire'}</span>)}</div>
-        {wizardStep === 1 && <><h3>Que voulez-vous publier ?</h3><p className="nashra-wizard-hint">Choisissez une annonce que vous avez déjà préparée. Nashra reprend son titre automatiquement.</p>
-          {data.announcements.length === 0 && <p className="nashra-wizard-hint">Vous n'avez pas encore d'annonce. <Link href="/annonces">Créer une annonce</Link> avant de revenir ici.</p>}
-          <div className="field-label"><span>Votre annonce</span><SearchableSelect ariaLabel="Annonce à programmer" disabled={busy} value={announcementId} onChange={value => { setAnnouncementId(value); setName(data.announcements.find(a => a.id === value)?.title ?? ''); }} placeholder="Choisir mon annonce" searchPlaceholder="Rechercher une annonce…" options={data.announcements.map(a => ({value:a.id,label:a.title,detail:a.category}))}/></div>
-        </>}
-        {wizardStep === 2 && <><h3>Où voulez-vous publier ?</h3><p className="nashra-wizard-hint">Sélectionnez uniquement les groupes où vous avez le droit de publier. Nashra se chargera de les programmer.</p>
-          <div className="n40-dest"><strong>{destIds.length} groupe{destIds.length > 1 ? 's' : ''} sélectionné{destIds.length > 1 ? 's' : ''}</strong><span>Choisissez jusqu'à {maxDestinations} destinations.</span>
-            {candidates.length ? <SearchableMultiSelect disabled={busy} values={destIds} onChange={setDestIds} ariaLabel="Destinations à programmer" placeholder="Choisir mes groupes" max={maxDestinations} options={candidates.map(d => ({value:d.id,label:d.name,detail:d.topicId ? `Sujet : ${d.topicTitle || d.topicId}` : d.category}))}/> : <p>Aucun groupe autorisé. <Link href="/groupes">Ajouter un groupe</Link> pour continuer.</p>}
-          </div>
-        </>}
-        {wizardStep === 3 && <><h3>Quand voulez-vous publier ?</h3><p className="nashra-wizard-hint">Choisissez une date. Pour répéter, activez l'option ci-dessous. Vous n'avez rien d'autre à configurer.</p>
-          <div className="nashra-wizard-mode" role="group" aria-label="Fréquence"><button type="button" className={scheduleType === 'once' ? 'selected' : ''} onClick={() => setScheduleType('once')}>Une seule fois</button><button type="button" className={scheduleType === 'interval' ? 'selected' : ''} onClick={() => setScheduleType('interval')}>Régulièrement</button></div>
-          <label className="field-label">{scheduleType === 'interval' ? 'Première publication' : 'Date et heure'}<input type="datetime-local" required disabled={busy} value={date} onChange={e => setDate(e.target.value)}/></label>
-          {scheduleType === 'interval' && <><label className="field-label">Répéter<select data-tour="schedule-interval" disabled={busy} value={intervalDays} onChange={e => setIntervalDays(Number(e.target.value))}>{[1,2,3,4,5,7,14,30].map(n => <option key={n} value={n}>Tous les {n} jour{n > 1 ? 's' : ''}</option>)}</select></label><details className="nashra-wizard-advanced"><summary>Options avancées (facultatif)</summary><label className="field-label">Fuseau horaire<input disabled={busy} value={timeZone} onChange={e => setTimeZone(e.target.value)} required maxLength={80}/></label><label className="field-label">Date de fin<input type="date" disabled={busy} value={untilDate} onChange={e => setUntilDate(e.target.value)}/></label></details>{!recurringEnabled && <p className="n40-error">La répétition n'est pas disponible actuellement. Choisissez « Une seule fois ».</p>}</>}
-          <div className="nashra-wizard-summary"><strong>Votre programmation</strong><p>{data.announcements.find(a => a.id === announcementId)?.title || 'Annonce'} · {destIds.length} groupe{destIds.length > 1 ? 's' : ''}</p><p>{scheduleType === 'interval' ? `Tous les ${intervalDays} jours` : 'Une seule fois'} · {Number.isFinite(Date.parse(date)) ? formatDate(new Date(date).toISOString()) : 'Date à choisir'}</p></div>
-        </>}
-        {error && <p className={`feedback-box feedback-${severity}`} role={severity === 'error' ? 'alert' : 'status'}>{error}</p>}
-        <div className="modal-actions"><button type="button" className="btn btn-secondary" disabled={busy} onClick={() => wizardStep === 1 ? setOpen(false) : setWizardStep((wizardStep - 1) as 1 | 2 | 3)}>{wizardStep === 1 ? 'Annuler' : 'Retour'}</button><button type="submit" className="btn btn-primary" disabled={busy || (wizardStep === 1 && !canGoStep2) || (wizardStep === 2 && !canGoStep3) || (wizardStep === 3 && !canSubmit)}>{busy ? 'Programmation en cours…' : wizardStep === 3 ? 'Programmer ma campagne' : 'Continuer'}</button></div>
-      </form>
+    {help&&<Modal title={help.state.phase==='ended'?(help.state.label==='Annulée'?'Campagne annulée':'Campagne terminée'):resolutionIntent==='delete'?'Supprimer en sécurité':resolutionIntent==='edit'?'Vérifier avant modification':resolutionIntent==='resume'?'Vérifier avant reprise':'On vous accompagne'} subtitle={help.c.name} onClose={()=>setResolution(null)}>
+      {help.state.phase==='ended'?<div className="nc-help">
+        <div className="nc-help-head"><span><CheckCircle2 size={21}/></span><div><h3>{help.state.label}</h3><p>{help.state.label==='Annulée'?'Cette campagne a été annulée. Aucun nouvel envoi n’est prévu.':'Cette campagne est terminée. Aucune autre publication n’est prévue.'}</p></div></div>
+        <button type="button" className="nc-primary-link" onClick={()=>setResolution(null)}>Fermer</button>
+      </div>:<div className="nc-help">
+        {resolutionIntent==='delete'&&<p className="nc-assist-warning">La suppression retire la campagne de Nashra, mais ne peut pas effacer un message déjà publié. Si Telegram n'a pas confirmé un envoi, Nashra doit d'abord vérifier son état pour éviter de laisser une publication programmée à votre insu.</p>}
+        {resolutionIntent==='edit'&&<p className="nc-assist-warning">Modifier le nom reste possible. Pour changer les publications, les groupes ou les horaires, il faut d'abord clarifier l'état des envois existants.</p>}
+        {resolutionIntent==='resume'&&<p className="nc-assist-warning">La reprise reste bloquée tant qu'une publication risque d'être envoyée deux fois.</p>}
+        <div className="nc-help-head"><span><ShieldCheck size={21}/></span><div><h3>{help.state.label}</h3><p>{help.state.action==='verify'?'Nashra vérifie d’abord ce qu’il peut automatiquement. Il ne renverra pas le message sans confirmation.':help.state.message||'Nous allons vérifier cette campagne ensemble.'}</p></div></div>
+        {help.state.action==='verify'&&<ScheduleVerification campaignId={help.c.id} jobs={help.jobs} destinations={names} originalHandles={help.c.destinationHandles} onChanged={refresh}/>}
+        {help.state.action==='connect'&&<Link className="nc-primary-link" href="/telegram">Reconnecter Telegram <ArrowRight size={16}/></Link>}
+        {help.state.action==='groups'&&<><p>Vérifiez que vous pouvez encore publier dans les groupes choisis pour cette campagne.</p><Link className="nc-primary-link" href="/groupes">Voir mes groupes <ArrowRight size={16}/></Link></>}
+        {help.state.action==='details'&&<><p>Ouvrez le suivi pour identifier précisément les groupes dont la programmation a été interrompue.</p><button className="nc-primary-link" type="button" onClick={()=>{setResolution(null);setDetail(help.c.id);}}>Voir les groupes concernés <ArrowRight size={16}/></button></>}
+        {help.state.action==='stop'&&<><p>La campagne est en pause, mais une publication future peut encore être programmée sur Telegram. Nashra peut tenter de terminer son arrêt.</p><button className="nc-primary-link" type="button" disabled={!safeToEdit} onClick={()=>void mutate(help.c,'pause')}>Terminer l'arrêt <ArrowRight size={16}/></button></>}
+        {help.state.action==='repair'&&<><p>Nashra peut remettre en accord les réglages de cette campagne, sans publier de message.</p><button className="nc-primary-link" type="button" disabled={!safeToEdit} onClick={()=>void mutate(help.c,'repair')}>Vérifier les réglages <ArrowRight size={16}/></button></>}
+        {help.state.action==='refresh'&&<button className="nc-primary-link" type="button" onClick={()=>void refresh()}>Actualiser le suivi <ArrowRight size={16}/></button>}
+        {resolutionIntent==='delete'&&help.state.remove&&<button type="button" className="nc-danger-button" disabled={!safeToEdit} onClick={()=>void mutate(help.c,'delete')}>Supprimer cette campagne</button>}
+        {resolutionIntent==='resume'&&help.state.resume&&<button type="button" className="nc-primary-link" disabled={!safeToEdit} onClick={()=>void mutate(help.c,'resume')}>Reprendre la campagne <ArrowRight size={16}/></button>}
+        {resolutionIntent==='edit'&&<button type="button" className="nc-option-button" disabled={!safeToEdit} onClick={()=>{setResolution(null);setRenameError('');setRename({campaign:help.c,name:help.c.name});}}>Changer uniquement le nom</button>}
+        {cardFeedback?.id===help.c.id&&<p className="nc-inline-feedback" role="status" aria-live="polite">{cardFeedback.text}</p>}
+        <p className="nc-help-footnote">Aucun message incertain ne sera renvoyé automatiquement.</p>
+      </div>}
     </Modal>}
-    {/* NASHRA_041_VISIBLE_SCHEDULE_PROGRESS — portal outside scrollable modal */}
-    {busy && open && typeof document !== 'undefined' && createPortal(
-      <div className="n41-schedule-overlay" role="status" aria-live="polite" aria-label="Enregistrement de la programmation en cours">
-        <div className="n41-schedule-panel">
-          <span className="n41-schedule-eyebrow">Nashra · Publications programmées</span>
-          <div className="n41-schedule-row"><LoaderCircle size={20} aria-hidden="true"/><strong>Programmation en cours</strong><span className="n41-schedule-seconds" aria-hidden="true">{scheduleElapsed} s</span></div>
-          <div className="n41-schedule-track" aria-hidden="true"><span/></div>
-          <p>Nous enregistrons votre publication et vérifions {destIds.length} destination{destIds.length > 1 ? 's' : ''}.</p>
-          <small>{scheduleElapsed < 15 ? 'Ne fermez pas la page pendant cette opération.' : 'La confirmation prend plus de temps que prévu. Ne relancez pas la publication.'}</small>
-        </div>
-      </div>, document.body
-    )}
-  </>;
+    {editChoice&&<Modal title="Modifier la campagne" subtitle={editChoice.c.name} onClose={()=>setEditOptions(null)}>
+      <div className="nc-option-panel">
+        <p>Que souhaitez-vous changer ?</p>
+        <button type="button" className="nc-option-button" disabled={!safeToEdit} onClick={()=>{setRenameError('');setRename({campaign:editChoice.c,name:editChoice.c.name});setEditOptions(null);}}><strong>Changer le nom</strong><span>Sans modifier les publications Telegram déjà programmées.</span></button>
+        {editChoice.state.edit&&editChoice.c.method==='repost'&&(editChoice.c.announcementIds?.length??1)===1&&
+          (editChoice.c.scheduledDates?.length??1)===1&&editChoice.c.recurrence?.mode!=='weekly'?
+          <button type="button" className="nc-option-button" disabled={!safeToEdit} onClick={()=>{setEditor({initial:editChoice.c});setEditOptions(null);}}><strong>Changer l'annonce, les groupes ou l'horaire</strong><span>L'ancienne programmation devra d'abord être annulée. Nashra vous demandera confirmation.</span></button>:
+          <div className="nc-option-note"><strong>Programmation protégée</strong><p>Cette campagne ne peut pas être reprogrammée sans risque pour le moment. Vous pouvez modifier son nom, en faire une copie ou vérifier son état avant de continuer.</p>
+            <button type="button" onClick={()=>{setEditOptions(null);actionFor(editChoice.c,'edit');}}>Vérifier la campagne <ArrowRight size={15}/></button>
+          </div>}
+      </div>
+    </Modal>}
+    {rename&&<Modal title="Renommer la campagne" onClose={()=>{if(!lock.current)setRename(null);}}>
+      <form className="nc-editor" onSubmit={async e=>{
+        e.preventDefault();if(lock.current||!rename.name.trim())return;
+        lock.current=true;setRunningAction(rename.campaign.id);
+        try{
+          const res=await fetch('/api/automation/campaigns',{method:'POST',headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({action:'rename',id:rename.campaign.id,previousName:rename.campaign.name,name:rename.name.trim()})});
+          const result=await res.json();
+          if(!res.ok)throw new Error(result.error);
+          acceptServerWorkspace(result.workspace);setRename(null);notify('Nom de campagne enregistré.');
+        }catch{setRenameError('La modification n’a pas été confirmée. Actualisez avant de réessayer.');}
+        finally{lock.current=false;setRunningAction('');}
+      }}><label className="field-label">Nom de la campagne<input required maxLength={90} value={rename.name} onChange={e=>setRename({...rename,name:e.target.value})}/></label>
+      {renameError&&<p role="alert">{renameError}</p>}<button className="btn btn-primary" disabled={!!runningAction}>Enregistrer</button></form></Modal>}
+    {selected&&<Modal title={selected.c.name} subtitle="Suivi des destinations" onClose={()=>setDetail(null)}><div className="nc-history">{selected.c.destinationIds.map(id=>{
+      const entries=selected.jobs.filter(j=>j.destination_id===id).sort((a,b)=>b.scheduled_at.localeCompare(a.scheduled_at));
+      const labels:Record<string,string>={telegram_scheduled:'Programmation confirmée',processing:'Vérification en cours',needs_review:'À vérifier avant une nouvelle tentative',sent:'Publié',blocked:'Non programmé',failed:'En échec',cancelled:'Annulé',approved:'En attente',held:'En attente'};
+      return <section key={id}><strong>{names[id]||selected.c.destinationHandles?.[id]||'Groupe retiré'}</strong>{entries.length?entries.map(j=><p key={j.id}>{labelDate(j.scheduled_at)} · {j.status==='sent'&&j.last_error?.includes('manuellement')?'Déclaré publié':labels[j.status]||'État inconnu'}</p>):<p>Aucun envoi enregistré.</p>}</section>;})}
+      <details className="nc-support"><summary>Détails pour le support</summary><p>Ces états proviennent du suivi Nashra et ne garantissent pas la réception des messages dans Telegram.</p><pre>{JSON.stringify(selected.jobs.map(j=>({id:j.id,destination:j.destination_id,status:j.status,scheduledAt:j.scheduled_at,error:j.last_error})),null,2)}</pre></details>
+      </div></Modal>}
+    {editor&&<CampaignEditor {...editor} key={editor.initial?'edit-'+editor.initial.id:editor.duplicate?'duplicate-'+editor.duplicate.id:'new'} owner={snapshot.owner} connected={snapshot.connected} recurring={snapshot.enabled} onChanged={refresh} onClose={()=>setEditor(null)}/>}
+  </main>;
 }

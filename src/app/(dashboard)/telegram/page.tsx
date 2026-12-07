@@ -377,7 +377,7 @@ export default function TelegramPage() {
     />
 
     <main className={styles.root}>
-      <section className={styles.account} aria-label="État de la connexion Telegram">
+      <section data-tour="tg-account" className={styles.account} aria-label="État de la connexion Telegram">
         <div className={styles.accountIdentity}>
           <span className={styles.accountIcon}><Smartphone size={21} strokeWidth={1.8}/></span>
           <div className={styles.accountCopy}>
@@ -400,7 +400,7 @@ export default function TelegramPage() {
 
       {status?.configured === false && <div className={styles.warning} role="status"><Info size={17}/> Le service Telegram est momentanément indisponible. Réessayez ou contactez le support Nashra.</div>}
 
-      {!connected && status !== null && <section className={styles.connectBox} aria-labelledby="ntg-connect-heading">
+      {!connected && status !== null && <section data-tour="tg-connect" className={styles.connectBox} aria-labelledby="ntg-connect-heading">
         <div className={styles.connectAbout}>
           <span className={styles.eyebrow}>CONNEXION SÉCURISÉE</span>
           <h2 id="ntg-connect-heading">Connectez votre compte Telegram.</h2>
@@ -460,7 +460,7 @@ export default function TelegramPage() {
 
       <div className={styles.workspaceGrid}>
         {/* PANNEAU 1 : contenu ; aucun groupe n'est requis pour créer une annonce. */}
-        <section className={`${styles.workspaceCard} ${styles.announcementCard}`} aria-labelledby="ntg-announcement-heading">
+        <section className={`${styles.workspaceCard} ${styles.announcementCard}`} data-tour="tg-import" aria-labelledby="ntg-announcement-heading">
           <header className={styles.cardHeader}>
             <div className={styles.cardTopline}><span className={styles.step}>01 · LE CONTENU</span><span className={styles.count}>{data.announcements.length} annonce(s)</span></div>
             <div className={styles.cardHeadline}>
@@ -518,7 +518,7 @@ export default function TelegramPage() {
         </section>
 
         {/* PANNEAU 2 : destinations indépendantes des annonces. */}
-        <section className={`${styles.workspaceCard} ${styles.destinationCard}`} aria-labelledby="ntg-destination-heading">
+        <section className={`${styles.workspaceCard} ${styles.destinationCard}`} data-tour="tg-destination" aria-labelledby="ntg-destination-heading">
           <header className={styles.cardHeader}>
             <div className={styles.cardTopline}><span className={styles.step}>02 · LE LIEU DE PUBLICATION</span><span className={styles.count}>{authorizedCount} autorisée(s)</span></div>
             <div className={styles.cardHeadline}>
