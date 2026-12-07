@@ -1,0 +1,32 @@
+﻿name: Build Nashra Desktop
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - run: npm ci --prefix desktop
+
+      - run: npm run check --prefix desktop
+
+      - run: npm run dist:win --prefix desktop
+        env:
+          NASHRA_DESKTOP_URL: https://www.usenashra.com/dashboard
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nashra-Windows
+          path: desktop-dist/Nashra-Setup-*-x64.exe
+          if-no-files-found: error
+          retention-days: 7
