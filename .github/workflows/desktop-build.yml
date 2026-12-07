@@ -2,6 +2,10 @@
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/desktop-build.yml'
 
 permissions:
   contents: read
@@ -30,3 +34,4 @@ jobs:
           path: desktop-dist/Nashra-Setup-*-x64.exe
           if-no-files-found: error
           retention-days: 7
+
