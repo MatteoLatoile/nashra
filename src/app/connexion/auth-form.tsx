@@ -92,10 +92,14 @@ export default function AuthForm({ next = '/dashboard', errorCode }: { next?: st
     setGood(false);
     setLeaving('authentication');
     try {
+      const callback = new URL(authCallbackUrl(window.location.origin, next, 'google'));
+      if (/\bNashraDesktopOAuth\/1\b/.test(navigator.userAgent)) {
+        callback.searchParams.set('desktop_state', crypto.randomUUID().replaceAll('-', ''));
+      }
       const { data, error } = await createClient().auth.signInWithOAuth({
         provider: 'google',
         options: {
-          redirectTo: authCallbackUrl(window.location.origin, next, 'google'),
+          redirectTo: callback.toString(),
           skipBrowserRedirect: true,
           queryParams: { prompt: 'select_account' },
         },

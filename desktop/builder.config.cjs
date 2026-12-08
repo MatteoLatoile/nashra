@@ -9,8 +9,10 @@ module.exports = {
   directories: {
     output: '../desktop-dist'
   },
+  protocols: localTest ? [] : [{ name: 'Nashra OAuth', schemes: ['nashra'] }],
   files: [
     'main.cjs',
+    'oauth-policy.cjs',
     'url-policy.cjs',
     'runtime-config.json',
     'offline.html',
