@@ -40,7 +40,8 @@ function returnFromBrowser(args) {
   }
 }
 
-app.setAppUserModelId(mode === 'local-test' ? 'com.nashra.desktop.localtest' : 'com.nashra.desktop');
+// Windows Store uses the AppUserModelID declared by the package.
+if (!process.windowsStore) app.setAppUserModelId(mode === 'local-test' ? 'com.nashra.desktop.localtest' : 'com.nashra.desktop');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -55,7 +56,8 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     if (desktopOAuth) {
-      app.setAsDefaultProtocolClient('nashra');
+      // MSIX declares the protocol in AppxManifest.xml; NSIS registers it here.
+      if (!process.windowsStore) app.setAsDefaultProtocolClient('nashra');
       session.defaultSession.setUserAgent(session.defaultSession.getUserAgent() + ' NashraDesktopOAuth/1');
     }
     session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {

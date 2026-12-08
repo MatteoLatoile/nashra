@@ -1,0 +1,49 @@
+name: Build Nashra Microsoft Store MSIX
+on:
+  workflow_dispatch:
+    inputs:
+      identity:
+        description: 'Package/Identity/Name from Partner Center'
+        required: true
+        type: string
+      publisher:
+        description: 'Package/Identity/Publisher (CN=...)'
+        required: true
+        type: string
+      publisher_display:
+        description: 'Package/Properties/PublisherDisplayName'
+        required: true
+        type: string
+      display_name:
+        description: 'Reserved app name in Partner Center'
+        default: 'Nashra'
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    env:
+      NASHRA_DESKTOP_URL: https://usenashra.com/dashboard
+      NASHRA_STORE_IDENTITY: ${{ inputs.identity }}
+      NASHRA_STORE_PUBLISHER: ${{ inputs.publisher }}
+      NASHRA_STORE_PUBLISHER_DISPLAY: ${{ inputs.publisher_display }}
+      NASHRA_STORE_DISPLAY_NAME: ${{ inputs.display_name }}
+      CSC_ID_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node desktop/store-manifest.cjs
+      - run: npm ci --prefix desktop
+      - run: npm run check --prefix desktop
+      - run: npm run dist:store --prefix desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Nashra-Microsoft-Store-MSIX
+          path: desktop-store-dist/Nashra-Store-*-x64.msix
+          if-no-files-found: error
+          retention-days: 7

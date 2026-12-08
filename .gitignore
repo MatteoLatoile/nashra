@@ -5,3 +5,5 @@ out
 !.env.example
 *.tsbuildinfo
 .DS_Store
+/desktop-store-dist/
+/.nashra-store-088-backup-*/

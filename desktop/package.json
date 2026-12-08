@@ -7,9 +7,10 @@
   "main": "main.cjs",
   "scripts": {
     "dev": "electron .",
-    "check": "node --test tests/desktop.test.cjs",
+    "check": "node --test tests/desktop.test.cjs tests/store.test.cjs",
     "dist:win": "node scripts/prepare-build.cjs && electron-builder --config builder.config.cjs --win nsis --x64",
-    "dist:win:local": "node scripts/prepare-build.cjs --local-test && electron-builder --config builder.config.cjs --win nsis --x64"
+    "dist:win:local": "node scripts/prepare-build.cjs --local-test && electron-builder --config builder.config.cjs --win nsis --x64",
+    "dist:store": "node store-manifest.cjs && node scripts/prepare-build.cjs && electron-builder --config builder.store.config.cjs --win --x64 --dir && powershell.exe -NoProfile -File scripts/package-store.ps1"
   },
   "devDependencies": {
     "electron": "45.1.0",
