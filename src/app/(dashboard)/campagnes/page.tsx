@@ -30,6 +30,8 @@ export default function CampaignsPage(){
   const {data,cloudMode,syncStatus,acceptServerWorkspace,notify}=useApp();
   const confirm=useConfirm();
   const [snapshot,setSnapshot]=useState(initialSnapshot);
+  const [loadingFollowup,setLoadingFollowup]=useState(true);
+  const [refreshingFollowup,setRefreshingFollowup]=useState(false);
   const [editor,setEditor]=useState<Editor|null>(null);
   const [filter,setFilter]=useState('all');
   const [resolution,setResolution]=useState<string|null>(null);
@@ -58,6 +60,7 @@ export default function CampaignsPage(){
     if(refreshInFlight.current) return refreshInFlight.current;
     const task=(async()=>{
     const version=++requestVersion.current;
+    setRefreshingFollowup(true);
     try{
       const [first,rec,account]=await Promise.all([get('/api/automation/campaigns'),get('/api/automation/recurring'),
         get('/api/telegram/user/status').catch(()=>({connected:null}))]);
@@ -69,7 +72,15 @@ export default function CampaignsPage(){
         jobs.push(...page.jobs);cursor=page.next;
       }
       if(version===requestVersion.current)setSnapshot({owner:first.owner,jobs,rules:rec.rules,enabled:rec.enabled,connected:account.connected,complete:true});
-    }catch{if(version===requestVersion.current)setSnapshot(s=>({...s,complete:false}));}
+    }catch{
+      if(version===requestVersion.current)
+        setSnapshot(s=>({...s,complete:false}));
+    }finally{
+      if(version===requestVersion.current){
+        setLoadingFollowup(false);
+        setRefreshingFollowup(false);
+      }
+    }
     })();
     refreshInFlight.current=task;
     try{
@@ -176,7 +187,11 @@ export default function CampaignsPage(){
   const editChoice=rows.find(r=>r.c.id===editOptions);
   const firstIssue=rows.find(r=>r.state.phase==='review');
   const needsAttention=rows.filter(r=>r.state.phase==='review');
-  const create=<button type="button" data-tour="campaign-create" className="btn btn-primary nc-create" disabled={!snapshot.owner||!!runningAction||syncStatus!=='synced'} onClick={()=>setEditor({})}>
+  const initialLoading=cloudMode &&
+    !snapshot.complete &&
+    (loadingFollowup || refreshingFollowup);
+
+  const create=<button type="button" data-tour="campaign-create" className="btn btn-primary nc-create" disabled={!snapshot.owner||!snapshot.complete||!!runningAction||syncStatus!=='synced'} onClick={()=>setEditor({})}>
     <Plus size={18}/>{draftAvailable?'Reprendre mon brouillon':'Nouvelle campagne'}
   </button>;
   const safeToEdit=syncStatus==='synced'&&snapshot.complete&&!runningAction;
@@ -185,6 +200,14 @@ export default function CampaignsPage(){
     <header className="nc-heading"><div><p className="nc-overline">VOS PUBLICATIONS TELEGRAM</p><h1>Campagnes</h1><p>Choisissez quoi publier et quand. Nashra s'occupe de la suite.</p></div>{create}</header>
 
     {!cloudMode?<section className="nc-service" role="status"><span className="nc-service-icon"><ShieldCheck size={23}/></span><div><strong>Connectez-vous pour commencer</strong><p>Vos campagnes sont liées à votre compte Nashra.</p></div><Link className="nc-primary-link" href="/connexion">Se connecter <ArrowRight size={16}/></Link></section>:
+    initialLoading?<section className="nc-service nc-service-loading" role="status" aria-live="polite">
+      <span className="nc-service-icon"><span className="nc-sync-spinner"/></span>
+      <div>
+        <strong>Synchronisation de vos campagnes</strong>
+        <p>Nous recuperons les dernieres informations de vos programmations.</p>
+        <div className="nc-sync-track" aria-hidden="true"><span/></div>
+      </div>
+    </section>:
     snapshot.connected===false?<section className="nc-service nc-service-warn" role="status"><span className="nc-service-icon"><AlertTriangle size={23}/></span><div><strong>Reliez votre Telegram une seule fois</strong><p>Vous pourrez ensuite programmer vos annonces depuis cette page.</p></div><Link className="nc-primary-link" href="/telegram">Connecter Telegram <ArrowRight size={16}/></Link></section>:
     !snapshot.complete?<section className="nc-service nc-service-warn" role="status"><span className="nc-service-icon"><Clock3 size={23}/></span><div><strong>On vérifie vos programmations</strong><p>Les informations sont temporairement indisponibles. Aucune relance de message n'est effectuée.</p></div><button className="nc-primary-link" type="button" onClick={()=>void refresh()}>Réessayer <ArrowRight size={16}/></button></section>:
     syncStatus!=='synced'?<section className="nc-service" role="status"><span className="nc-service-icon"><Clock3 size={23}/></span><div><strong>Synchronisation en cours</strong><p>Vos campagnes restent visibles. Les modifications reprendront après synchronisation.</p></div></section>:
@@ -192,7 +215,20 @@ export default function CampaignsPage(){
     upcoming?<section className="nc-service nc-service-ok" role="status"><span className="nc-service-icon"><CheckCircle2 size={23}/></span><div><strong>Vos publications sont programmées</strong><p>Prochain envoi confirmé pour le <b>{labelDate(upcoming.state.next!.scheduled_at)}</b> · {names[upcoming.state.next!.destination_id]||'Groupe sélectionné'}.</p></div><span className="nc-service-side">Vous n'avez rien à faire</span></section>:
     rows.length?<section className="nc-service" role="status"><span className="nc-service-icon"><ShieldCheck size={23}/></span><div><strong>Vos campagnes sont enregistrées</strong><p>Aucune prochaine programmation n'est confirmée pour le moment. Nashra garde leur état sous surveillance.</p></div></section>:null}
 
-    {rows.length>0?<section className="nc-section" aria-label="Vos campagnes">
+    {initialLoading?<section className="nc-section" aria-busy="true" aria-label="Chargement des campagnes">
+      <div className="nc-section-head">
+        <div><h2>Vos campagnes</h2><p>Chargement en cours...</p></div>
+      </div>
+      <div className="nc-campaigns">
+        {Array.from({length:Math.min(3,Math.max(2,rows.length))},(_,i)=>
+          <article className="nc-campaign nc-skeleton-card" key={i} aria-hidden="true">
+            <div className="nc-skeleton-line" style={{width:'35%',height:24}}/>
+            <div className="nc-skeleton-line" style={{width:'55%'}}/>
+            <div className="nc-skeleton-line" style={{width:'70%'}}/>
+          </article>
+        )}
+      </div>
+    </section>:rows.length>0?<section className="nc-section" aria-label="Vos campagnes">
       <div className="nc-section-head"><div><h2>Vos campagnes <span>{rows.length}</span></h2><p>Les situations qui demandent votre aide apparaissent d'abord.</p></div>
       {rows.length>5&&<div className="nc-filters" aria-label="Filtrer les campagnes">{[['all','Toutes'],['review','À résoudre'],['active','En cours'],['paused','En pause']].map(([k,label])=><button type="button" key={k} aria-pressed={filter===k} onClick={()=>setFilter(k)}>{label}</button>)}</div>}</div>
       <div className="nc-campaigns">
@@ -226,7 +262,7 @@ export default function CampaignsPage(){
       </div>
     </section>:<section className="nc-empty"><span><Send size={26}/></span><h2>Votre première campagne commence ici</h2><p>Une annonce, quelques groupes et un horaire. C'est tout ce dont Nashra a besoin.</p>{create}</section>}
 
-    {!!rows.length&&<details className="nc-calendar"><summary><CalendarDays size={18}/> Consulter le calendrier <ChevronRight size={17}/></summary><p className="nc-calendar-caption">Seules les programmations confirmées ou en attente d'exécution apparaissent ici. Le calendrier ne prouve pas qu'un message a été publié.</p><div className="nc-month"><button aria-label="Mois précédent" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()-1,1))}><ChevronLeft/></button><strong>{month.toLocaleDateString('fr-FR',{month:'long',year:'numeric'})}</strong><button aria-label="Mois suivant" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()+1,1))}><ChevronRight/></button></div>
+    {!initialLoading&&!!rows.length&&<details className="nc-calendar"><summary><CalendarDays size={18}/> Consulter le calendrier <ChevronRight size={17}/></summary><p className="nc-calendar-caption">Seules les programmations confirmées ou en attente d'exécution apparaissent ici. Le calendrier ne prouve pas qu'un message a été publié.</p><div className="nc-month"><button aria-label="Mois précédent" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()-1,1))}><ChevronLeft/></button><strong>{month.toLocaleDateString('fr-FR',{month:'long',year:'numeric'})}</strong><button aria-label="Mois suivant" onClick={()=>setMonth(new Date(month.getFullYear(),month.getMonth()+1,1))}><ChevronRight/></button></div>
       <div className="nc-grid">{['Lu','Ma','Me','Je','Ve','Sa','Di'].map(v=><b key={v}>{v}</b>)}{Array.from({length:42},(_,i)=>{const d=new Date(month.getFullYear(),month.getMonth(),1-(month.getDay()+6)%7+i);
       const day=events.filter(e=>dayKey(new Date(e.job.scheduled_at))===dayKey(d));return <div key={i} data-outside={d.getMonth()!==month.getMonth()}><small>{d.getDate()}</small>{[...new Set(day.map(e=>e.c))].map(c=><button key={c.id} onClick={()=>setDetail(c.id)}>{c.name}</button>)}</div>;})}</div></details>}
 
