@@ -79,9 +79,12 @@ export async function POST(req: NextRequest) {
         ? { ...x, status: action === 'pause' ? 'paused' : 'scheduled' } : x);
     }
     const oldJobsQuery = await service.from('delivery_queue')
-      .select('id,job_key,status').eq('user_id', c.userId).eq('campaign_id', id).limit(100);
-    if (oldJobsQuery.error) throw new DeliveryBlocked('File d’attente inaccessible.');
+      .select('id,job_key,status,attempted_at').eq('user_id', c.userId).eq('campaign_id', id).limit(101);
+    if (oldJobsQuery.error || (oldJobsQuery.data?.length ?? 0)>100) throw new DeliveryBlocked('File d’attente inaccessible.');
     const oldJobs = oldJobsQuery.data ?? [];
+    if (action === 'resume' && oldJobs.some(x=>x.attempted_at)) throw new DeliveryBlocked('Un envoi a déjà été tenté. Consultez son suivi.');
+    if (action === 'delete' && oldJobs.some(x => ['processing','needs_review'].includes(x.status)))
+      throw new DeliveryBlocked('Un envoi reste à vérifier. Son suivi doit rester disponible.');
     if (action === 'resume' && oldJobs.some(x => ['processing','sent','needs_review'].includes(x.status)))
       throw new DeliveryBlocked('Cette campagne contient des tentatives terminées ou incertaines : créez une nouvelle campagne, sans republier automatiquement.');
     const next = { ...previous, campaigns: newCampaigns };
@@ -132,8 +135,20 @@ export async function POST(req: NextRequest) {
         const payload = plan.map(job => ({ user_id: c.userId, job_key: job.key, campaign_id: job.campaignId,
           announcement_id: job.announcementId, destination_id: job.destinationId,
           scheduled_at: job.scheduledAt, method: job.method, status: 'held' }));
-        const { error: upsertError } = await service.from('delivery_queue').upsert(payload, { onConflict: 'user_id,job_key' });
-        if (upsertError) throw upsertError;
+        const existing=new Set(oldJobs.map(j=>j.job_key));
+        const fresh=payload.filter(j=>!existing.has(j.job_key));
+        if (fresh.length) {
+          const inserted=await service.from('delivery_queue').insert(fresh);
+          if(inserted.error) throw inserted.error;
+        }
+        const reusable=payload.filter(j=>existing.has(j.job_key)).map(j=>j.job_key);
+        if(reusable.length){
+          if(action!=='resume') throw new Error('Programmation déjà demandée.');
+          const restored=await service.from('delivery_queue').update({status:'held',updated_at:new Date().toISOString()})
+            .eq('user_id',c.userId).eq('campaign_id',id).in('job_key',reusable).eq('status','cancelled')
+            .is('attempted_at',null).select('id');
+          if(restored.error || restored.data?.length!==reusable.length) throw new Error('La file a changé.');
+        }
         const keys = payload.map(x => x.job_key);
         approvalsStarted = true;
         const { data: approved, error: approvalError } = await service.from('delivery_queue')

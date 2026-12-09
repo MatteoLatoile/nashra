@@ -33,10 +33,18 @@ export async function POST(req: NextRequest) {
     if (body.action !== 'repair_safe' && body.confirmed !== true) return sendError('Confirmez explicitement cette programmation.');
     const service = getServiceClient();
     const { data: ws, error: wsError } = await c.supabase.from('workspaces')
-      .select('data').eq('user_id',c.userId).maybeSingle();
+      .select('data,updated_at').eq('user_id',c.userId).maybeSingle();
     if (wsError || !ws?.data) throw new DeliveryBlocked('Espace Nashra inaccessible.');
     const previous = ws.data as AppData;
     if (!Array.isArray(previous.campaigns)) throw new DeliveryBlocked('Calendrier invalide.');
+    let version=ws.updated_at;
+    async function save(next:AppData) {
+      const saved=await c.supabase.from('workspaces').update({data:next}).eq('user_id',c.userId)
+        .eq('updated_at',version).select('updated_at').maybeSingle();
+      if (!saved.data || saved.error) return false;
+      version=saved.data.updated_at;
+      return true;
+    }
     if (body.action === 'create') {
       if (process.env.NASHRA_RECURRING_ENABLED !== '1' || process.env.NASHRA_DISABLE_ALL_SENDS === '1')
         return sendError('Récurrence désactivée sur ce serveur : configurez NASHRA_RECURRING_ENABLED=1.',503);
@@ -81,8 +89,7 @@ export async function POST(req: NextRequest) {
       const { error: insertError } = await service.from('nashra_recurring_rules').insert(row);
       if (insertError) return sendError('Impossible de créer la règle : appliquez SQL 018 et vérifiez les quotas.',500);
       const next: AppData = { ...previous,campaigns:[campaign,...previous.campaigns] };
-      const { error: saveError } = await c.supabase.from('workspaces').update({ data:next }).eq('user_id',c.userId);
-      if (saveError) {
+      if (!await save(next)) {
         await service.from('nashra_recurring_rules').delete().eq('id',campaign.id).eq('user_id',c.userId);
         return sendError('Impossible de sauvegarder le calendrier. Aucun envoi déclenché.',500);
       }
@@ -122,9 +129,7 @@ export async function POST(req: NextRequest) {
           timeZone:rule.time_zone, until:rule.until_day }, nativeTelegram:true };
       const next: AppData = { ...previous,
         campaigns:previous.campaigns.map(x => x.id === id ? repaired : x) };
-      const { error: writeError } = await c.supabase.from('workspaces')
-        .update({ data:next }).eq('user_id',c.userId);
-      if (writeError) return sendError('Impossible de sauvegarder la synchronisation.',500);
+      if (!await save(next)) return sendError('Impossible de sauvegarder la synchronisation.',500);
       const { error: clearError } = await service.from('nashra_recurring_rules')
         .update({ last_problem:null, updated_at:new Date().toISOString() })
         .eq('id',id).eq('user_id',c.userId).eq('status','paused');
@@ -136,6 +141,7 @@ export async function POST(req: NextRequest) {
       },{headers});
     }
     if (body.action === 'resume') {
+      if (rule.status!=='paused') return sendError('La campagne est déjà active.',409);
       if (process.env.NASHRA_RECURRING_ENABLED !== '1' || process.env.NASHRA_DISABLE_ALL_SENDS === '1')
         return sendError('Moteur de récurrence désactivé sur le serveur.',503);
       const differences = recurringMismatch(rule,campaign);
@@ -144,16 +150,17 @@ export async function POST(req: NextRequest) {
         .select('id',{head:true,count:'exact'}).eq('user_id',c.userId).eq('campaign_id',id)
         .in('status',['needs_review','processing'])
         .gt('scheduled_at',new Date().toISOString());
-      if (futureError) return sendError('Impossible de vérifier les envois futurs : reprise bloquée.',503);
+      if (futureError || unsafeFuture === null) return sendError('Impossible de vérifier les envois futurs : reprise bloquée.',503);
       if ((unsafeFuture ?? 0) > 0) return sendError('Des envois futurs restent incertains. Vérifiez ou annulez-les dans Telegram avant toute reprise. Une confirmation générale ne suffit pas.',409);
-      const { count } = await service.from('delivery_queue').select('id',{head:true,count:'exact'})
-        .eq('user_id',c.userId).eq('campaign_id',id).eq('status','needs_review');
-      if ((count ?? 0) > 0 && body.reviewed !== true) return sendError('Vérifiez d’abord les messages incertains dans Telegram avant de reprendre.',409);
+      const { count, error: reviewError } = await service.from('delivery_queue').select('id',{head:true,count:'exact'})
+        .eq('user_id',c.userId).eq('campaign_id',id).in('status',['needs_review','processing']);
+      if (reviewError || count === null) return sendError('Le suivi est indisponible. Réessayez dans un instant.',503);
+      if (count > 0) return sendError('Vérifiez d’abord les messages incertains dans Telegram avant de reprendre.',409);
       const next: AppData = { ...previous,campaigns:previous.campaigns.map(x => x.id === id ? {...x,status:'scheduled' as const} : x) };
-      const { error: change } = await c.supabase.from('workspaces').update({ data:next }).eq('user_id',c.userId);
-      if (change) return sendError('Sauvegarde impossible.',500);
-      await service.from('nashra_recurring_rules').update({ status:'active',last_problem:null,
-        updated_at:new Date().toISOString() }).eq('id',id).eq('user_id',c.userId);
+      if (!await save(next)) return sendError('Sauvegarde impossible.',500);
+      const {data:resumed,error:resumeErr} = await service.from('nashra_recurring_rules').update({ status:'active',last_problem:null,
+        updated_at:new Date().toISOString() }).eq('id',id).eq('user_id',c.userId).eq('status','paused').select('id').maybeSingle();
+      if (resumeErr || !resumed) return sendError('La reprise n’a pas été confirmée. Actualisez les campagnes.',409);
       const filled = await fillRecurringRule({...rule,status:'active'},12);
       return NextResponse.json({ ok:true,workspace:next,scheduled:filled.scheduled,
         partial:!!filled.problem,warning:filled.problem }, { headers });
@@ -164,8 +171,7 @@ export async function POST(req: NextRequest) {
       updated_at:new Date().toISOString() }).eq('id',id).eq('user_id',c.userId);
     if (pauseErr) return sendError('Pause serveur impossible.',500);
     const paused: AppData = { ...previous,campaigns:previous.campaigns.map(x => x.id === id ? {...x,status:'paused' as const}:x) };
-    const { error: wsWrite } = await c.supabase.from('workspaces').update({ data:paused }).eq('user_id',c.userId);
-    if (wsWrite) return sendError('Règle interrompue côté serveur, mais mise à jour du calendrier échouée. Actualisez.',500);
+    if (!await save(paused)) return sendError('Règle interrompue côté serveur, mais mise à jour du calendrier échouée. Actualisez.',500);
     const account = await getAccount(c);
     if (!account?.session_ciphertext) return NextResponse.json({ ok:true,workspace:paused,partial:true,
       warning:'Règle en pause. Connectez Telegram pour annuler les messages déjà programmés.' }, { headers });
@@ -176,18 +182,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok:true,workspace:paused,partial:true,
         warning:'La répétition est arrêtée dans Nashra, mais l’annulation Telegram n’a pas pu être vérifiée. Contrôlez les messages programmés dans Telegram avant toute nouvelle action.' },{headers});
     }
-    const { count: ongoing } = await service.from('delivery_queue').select('id',{head:true,count:'exact'})
+    const { count: ongoing, error: ongoingError } = await service.from('delivery_queue').select('id',{head:true,count:'exact'})
       .eq('user_id',c.userId).eq('campaign_id',id).eq('status','processing');
-    if ((ongoing ?? 0) > 0) return NextResponse.json({ok:true,workspace:paused,partial:true,
+    if (ongoingError || ongoing === null || ongoing > 0) return NextResponse.json({ok:true,workspace:paused,partial:true,
       cancelled:canceled.cancelled,
       warning:'Une programmation est encore en cours. La règle est en pause ; revérifiez dans Telegram puis relancez l’annulation.'},{headers});
     if (canceled.failures || canceled.unverified) return NextResponse.json({ ok:true,workspace:paused,partial:true,
       warning:`Arrêt côté Nashra effectué, mais ${canceled.failures} annulation(s) Telegram non confirmée(s) et ${canceled.unverified} envoi(s) futur(s) incertain(s). Vérifiez Telegram avant de supprimer ou reprendre.`,
       cancelled:canceled.cancelled,unverified:canceled.unverified },{headers});
     if (body.action === 'delete') {
+      const pending=await service.from('delivery_queue').select('id',{head:true,count:'exact'})
+        .eq('campaign_id',id).eq('user_id',c.userId).in('status',['needs_review','processing']);
+      if(pending.error || pending.count!==0) return sendError('Une publication incertaine reste à vérifier avant la suppression.',409);
+      // Past Telegram-confirmed schedules must not permanently block deletion.
+      // Future schedules must first have been cancelled and confirmed in Telegram.
+      const future=await service.from('delivery_queue').select('id',{head:true,count:'exact'})
+        .eq('campaign_id',id).eq('user_id',c.userId).eq('status','telegram_scheduled')
+        .gt('scheduled_at',new Date().toISOString());
+      if(future.error || future.count!==0) return sendError('Des messages futurs restent programmés dans Telegram.',409);
       const next = { ...paused,campaigns:paused.campaigns.filter(x => x.id !== id) };
-      const { error: deleteWsErr } = await c.supabase.from('workspaces').update({ data:next }).eq('user_id',c.userId);
-      if (deleteWsErr) return sendError('Messages annulés ; impossible de retirer la carte. Actualisez.',500);
+      if (!await save(next)) return sendError('Messages annulés ; impossible de retirer la carte. Actualisez.',500);
       const { error: removeErr } = await service.from('nashra_recurring_rules').delete().eq('user_id',c.userId).eq('id',id);
       if (removeErr) return sendError('Les envois ont été annulés, mais la suppression de la règle a échoué. Actualisez.',500);
       return NextResponse.json({ ok:true,workspace:next,cancelled:canceled.cancelled },{headers});

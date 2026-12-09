@@ -12,6 +12,41 @@ export async function GET(req: NextRequest) {
       const {data,error} = await supabase.from('workspaces').select('data').eq('user_id',userId).single();
       return error ? json({error:'Espace inaccessible.'},503) : json({workspace:data.data,owner:userId});
     }
+    const progressId = req.nextUrl.searchParams.get('progress');
+
+    if (progressId !== null) {
+      if (!uuid.test(progressId)) {
+        return json({error:'Identifiant invalide.'},400);
+      }
+
+      const {data,error} = await supabase
+        .from('delivery_queue')
+        .select('destination_id,status,scheduled_at')
+        .eq('user_id',userId)
+        .eq('campaign_id',progressId)
+        .order('scheduled_at',{ascending:true})
+        .limit(100);
+
+      if (error || !data) {
+        return json({error:'Suivi indisponible.'},503);
+      }
+
+      const confirmed = [...new Set(
+        data.filter(j =>
+          ['telegram_scheduled','sent'].includes(j.status)
+        ).map(j => j.destination_id)
+      )];
+
+      return json({
+        owner:userId,
+        campaignId:progressId,
+        confirmed,
+        processing:data.filter(j=>j.status==='processing').length,
+        uncertain:data.filter(j=>j.status==='needs_review').length,
+        blocked:data.filter(j=>j.status==='blocked').length
+      });
+    }
+
     const after = req.nextUrl.searchParams.get('after');
     if (after && !uuid.test(after)) return json({error:'Page invalide.'},400);
     let query = supabase.from('delivery_queue')

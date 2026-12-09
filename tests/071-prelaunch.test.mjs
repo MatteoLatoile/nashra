@@ -29,6 +29,21 @@ test('071: support contact is shown only with configured email', () => {
   assert.match(help, /supportEmail \?/);
   assert.doesNotMatch(help, /contact@usenashra.com|support@usenashra.com/);
 });
-test('071: no legal page published with unverified issuer data', () => {
-  assert.doesNotMatch(landing, /href="\/(cgu|mentions-legales|confidentialite)"/);
+
+test('071: legal pages exist and identify the operator', () => {
+  const privacy = readFileSync(new URL('../src/app/confidentialite/page.tsx', import.meta.url), 'utf8');
+  const terms = readFileSync(new URL('../src/app/conditions-utilisation/page.tsx', import.meta.url), 'utf8');
+  const layout = readFileSync(new URL('../src/components/legal/legal-page.tsx', import.meta.url), 'utf8');
+
+  assert.ok(landing.includes('href="/confidentialite"'));
+  assert.ok(landing.includes('href="/conditions-utilisation"'));
+  assert.ok(!landing.includes('href="/cgu"'));
+  assert.ok(!landing.includes('href="/mentions-legales"'));
+
+  assert.match(privacy, /legalOperator/);
+  assert.match(privacy, /ContactLink/);
+  assert.match(terms, /LegalPage/);
+  assert.match(layout, /legalOperator/);
+  assert.match(layout, /legalContact/);
+  assert.match(layout, /entrepreneur individuel/);
 });

@@ -16,5 +16,5 @@ test('063: direct manual publication hides unexpected server errors without alte
 test('063: native scheduling hides unexpected errors and preserves uncertain send recording', () => {
   assert.match(native, /err instanceof DeliveryBlocked \? err\.message : 'Programmation indisponible/);
   assert.match(native, /status = err instanceof DeliveryBlocked \? 'blocked' : 'needs_review'/);
-  assert.match(native, /scheduleWithTelegram\(account\.session_ciphertext, task\.work, when, album\)/);
+  assert.match(native, /scheduleOnConnectedTelegram\(client, task\.work, when, album\)/);
 });

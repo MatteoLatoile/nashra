@@ -1,4 +1,5 @@
 /** Telegram-native scheduled messages. Telegram, not Nashra's cron, performs delivery. */
+import bigInt from 'big-integer';
 import { Api, decrypt, makeClient, resolveDialog } from '@/lib/telegram-user/core';
 import type { TelegramClient } from 'teleproto';
 import { DeliveryBlocked, type NativeWorkItem } from './worker';
@@ -29,6 +30,23 @@ async function access(client: TelegramClient, chatId: string) {
   return entity;
 }
 
+/** Read-only recovery when Telegram accepted a TEXT schedule but the response
+ * was lost or did not contain a usable ID. Never sends a second message.
+ */
+async function recoverScheduledTextId(client: TelegramClient, entity: Parameters<TelegramClient['getInputEntity']>[0],
+  body: string, schedule: number, topicId?: number): Promise<number | null> {
+  try {
+    const peer=await client.getInputEntity(entity);
+    const response=await client.invoke(new Api.messages.GetScheduledHistory({peer,hash:bigInt.zero}));
+    if(!('messages' in response) || ('count' in response && response.count>response.messages.length))return null;
+    const matches=response.messages.filter((m):m is Api.Message=>m instanceof Api.Message &&
+      m.out===true && m.message===body && Math.abs(m.date-schedule)<=5 &&
+      (topicId===undefined || (m.replyTo instanceof Api.MessageReplyHeader &&
+        (m.replyTo.replyToTopId===topicId||m.replyTo.replyToMsgId===topicId))));
+    return matches.length===1?matches[0].id:null;
+  }catch{return null;}
+}
+
 /** Reuse one MTProto connection across multiple groups in a recurring batch. */
 export async function scheduleOnConnectedTelegram(client: TelegramClient, work: NativeWorkItem, when: string, album?: Buffer[]): Promise<number[]> {
   const schedule = validateSchedule(when);
@@ -38,7 +56,17 @@ export async function scheduleOnConnectedTelegram(client: TelegramClient, work: 
   catch (error) { if (error instanceof TopicError) throw new DeliveryBlocked(error.message); throw error; }
   const replyTo = topicReply(topicId);
   if (work.kind === 'text') {
-    return validIds(await client.sendMessage(entity, { message: work.body, schedule, replyTo, parseMode: false }));
+    try {
+      return validIds(await client.sendMessage(entity, { message: work.body, schedule, replyTo, parseMode: false }));
+    } catch(error) {
+      // Only a missing response/ID is ambiguous. Telegram's permission or rate
+      // errors are not silently turned into successful sends.
+      const message=error instanceof Error?error.message:String(error);
+      if(!/identifiants des messages programmés|TIMEOUT|ETIMEDOUT|ECONNRESET|ECONNABORTED|RPC_CALL_FAIL/i.test(message))throw error;
+      const recovered=await recoverScheduledTextId(client,entity,work.body,schedule,topicId);
+      if(recovered!==null)return [recovered];
+      throw error;
+    }
   }
   if (work.kind === 'video') {
     if (!album || album.length !== 1) throw new DeliveryBlocked('Vidéo absente.');
@@ -66,10 +94,15 @@ export async function scheduleOnConnectedTelegram(client: TelegramClient, work: 
 export async function withSchedulingClient<T>(sessionEncrypted: string, fn: (client: TelegramClient) => Promise<T>): Promise<T> {
   const client = makeClient(decrypt(sessionEncrypted));
   try {
-    await client.connect();
-    if (!(await client.checkAuthorization())) throw new DeliveryBlocked('Session Telegram expirée : reconnectez le compte.');
+    await measureNashra("Telegram connexion", () => client.connect());
+    if (!(await measureNashra("Telegram authentification", () => client.checkAuthorization()))) throw new DeliveryBlocked('Session Telegram expirée : reconnectez le compte.');
     return await fn(client);
-  } finally { await client.disconnect(); }
+  } finally {
+    // This client is created for a single operation and is never reused.
+    // destroy() releases all senders/handlers, unlike disconnect() which
+    // deliberately keeps some resources for later reconnection.
+    await measureNashra("Telegram deconnexion", () => client.destroy());
+  }
 }
 
 export async function scheduleWithTelegram(sessionEncrypted: string, work: NativeWorkItem, when: string, album?: Buffer[]): Promise<number[]> {
@@ -81,9 +114,35 @@ export async function cancelTelegramSchedule(sessionEncrypted: string, chatId: s
     throw new DeliveryBlocked('Identifiants de programmation Telegram absents.');
   const client = makeClient(decrypt(sessionEncrypted));
   try {
-    await client.connect();
-    if (!(await client.checkAuthorization())) throw new DeliveryBlocked('Session Telegram expirée.');
+    await measureNashra("Telegram connexion", () => client.connect());
+    if (!(await measureNashra("Telegram authentification", () => client.checkAuthorization()))) throw new DeliveryBlocked('Session Telegram expirée.');
     const target = await access(client, chatId);
     await client.deleteScheduledMessages(target, ids);
-  } finally { await client.disconnect(); }
+    const remaining = await client.invoke(new Api.messages.GetScheduledHistory({peer:target,hash:bigInt.zero}));
+    if (!('messages' in remaining) || ('count' in remaining && remaining.count>remaining.messages.length) || remaining.messages.some(message => message instanceof Api.Message && ids.includes(message.id)))
+      throw new Error('Telegram n’a pas confirmé le retrait du message.');
+  } finally {
+    // This client is created for a single operation and is never reused.
+    // destroy() releases all senders/handlers, unlike disconnect() which
+    // deliberately keeps some resources for later reconnection.
+    await measureNashra("Telegram deconnexion", () => client.destroy());
+  }
+}
+
+
+async function measureNashra<T>(
+  label: string,
+  run: () => PromiseLike<T>
+): Promise<T> {
+  const start = performance.now();
+  try {
+    return await run();
+  } finally {
+    if (process.env.NODE_ENV === 'development') {
+      console.log(
+        '[NASHRA PERF] ' + label + ': ' +
+        Math.round(performance.now() - start) + ' ms'
+      );
+    }
+  }
 }

@@ -58,5 +58,5 @@ test('068 / permissions : admin client dépend d’une clé serveur', () => {
 });
 test('068 / Telegram : programmation native conserve les états incertains', () => {
   assert.match(native, /needs_review/);
-  assert.match(native, /scheduleWithTelegram\(/);
+  assert.match(native, /scheduleOnConnectedTelegram\(/);
 });

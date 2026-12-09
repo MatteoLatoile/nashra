@@ -13,7 +13,17 @@ test('078: Telegram phone form has country selector and E.164 preview', () => {
 test('078: show actual send channel and respect retry countdown', () => {
   const page = read('src/app/(dashboard)/telegram/page.tsx');
   assert.match(page, /result\.via === 'Telegram'/);
-  assert.match(page, /result\.via === 'SMS'/);
+  
+  assert.match(page, /result\.via === 'Autre'/);
+  assert.match(page, /setRetryUntil\(Date\.now\(\) \+ 90_000\)/);
+  assert.match(page, /ne peut pas garantir la r\u00e9ception/);
+
+  const start = read('src/app/api/telegram/user/start/route.ts');
+  assert.match(start, /result\.isCodeViaApp/);
+  assert.match(start, /last_code_at/);
+  assert.match(start, /90_000/);
+  assert.doesNotMatch(start, /'SMS' as const/);
+
   assert.match(page, /retrySeconds > 0/);
   assert.match(page, /codeRequestedFor/);
   assert.match(read('src/app/api/telegram/user/start/route.ts'), /last_code_at/);

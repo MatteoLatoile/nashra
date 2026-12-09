@@ -39,3 +39,77 @@
 .nashra-campaign-wizard .modal-actions{margin-top:18px}
 @media(max-width:850px){.nashra-campaign-overview{gap:8px}.nashra-campaign-overview>div{padding:15px 12px}.nashra-campaign-overview strong{font-size:26px}.nashra-campaign-alert{align-items:start;flex-wrap:wrap}.nashra-campaign-alert button{width:100%}}
 @media(max-width:520px){.nashra-campaign-overview{grid-template-columns:1fr 1fr}.nashra-campaign-overview>div:first-child{grid-column:span 2}.nashra-campaign-filters{width:100%;overflow-x:auto;flex-wrap:nowrap}.nashra-campaign-filters button{white-space:nowrap}.nashra-campaign-card{padding:15px}.nashra-campaign-calendar-details>.n40-calendar{padding:4px 7px 16px}.nashra-wizard-progress span{font-size:11px}}
+
+/* Campaign submission feedback */
+.nc-submit-progress {
+  padding: 16px;
+  border: 1px solid rgba(16,185,129,.25);
+  border-radius: 12px;
+  background: rgba(16,185,129,.045);
+  display: grid;
+  gap: 12px;
+}
+.nc-progress-heading {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.nc-progress-heading strong,
+.nc-progress-heading small {
+  display: block;
+}
+.nc-progress-heading small {
+  opacity: .65;
+  margin-top: 4px;
+}
+.nc-progress-spinner {
+  width: 26px;
+  height: 26px;
+  flex-shrink: 0;
+  border: 2px solid rgba(16,185,129,.2);
+  border-top-color: #10b981;
+  border-radius: 50%;
+  animation: nc-submit-spin .85s linear infinite;
+}
+.nc-progress-track {
+  height: 6px;
+  border-radius: 20px;
+  overflow: hidden;
+  background: rgba(128,128,128,.15);
+}
+.nc-progress-track span {
+  display: block;
+  width: 38%;
+  height: 100%;
+  border-radius: 20px;
+  background: #10b981;
+  animation: nc-submit-slide 1.8s ease-in-out infinite;
+}
+.nc-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 12px;
+  opacity: .75;
+  font-variant-numeric: tabular-nums;
+}
+.nc-submit-progress p {
+  margin: 0;
+  font-size: 13px;
+}
+.nc-submit-progress > small {
+  opacity: .65;
+  font-size: 12px;
+}
+@keyframes nc-submit-spin {
+  to { transform: rotate(360deg); }
+}
+@keyframes nc-submit-slide {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(265%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .nc-progress-spinner,
+  .nc-progress-track span {
+    animation: none;
+  }
+}

@@ -53,6 +53,57 @@ export function CampaignEditor({owner,initial,duplicate,ad,connected,recurring,o
   });
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[query,setQuery]=useState('');
   const [elapsed,setElapsed]=useState(0);
+  const [progress,setProgress]=useState<{
+    campaignId:string;
+    confirmed:string[];
+  }|null>(null);
+
+  useEffect(()=>{
+    setProgress(null);
+    if(!busy || !draft.pending)return;
+
+    let stopped=false;
+    let running=false;
+    const controller=new AbortController();
+
+    async function poll(){
+      if(stopped || running)return;
+      running=true;
+      try{
+        const response=await fetch(
+          '/api/automation/campaigns?progress='+encodeURIComponent(draft.id),
+          {cache:'no-store',signal:controller.signal}
+        );
+        if(!response.ok)return;
+        const value=await response.json();
+
+        if(!stopped &&
+           value.owner===owner &&
+           value.campaignId===draft.id &&
+           Array.isArray(value.confirmed)){
+          setProgress({
+            campaignId:draft.id,
+            confirmed:value.confirmed.filter(
+              (id:unknown)=>typeof id==='string'
+            )
+          });
+        }
+      }catch{
+        // Read-only polling: never retry a publication.
+      }finally{
+        running=false;
+      }
+    }
+
+    void poll();
+    const timer=setInterval(poll,2000);
+
+    return()=>{
+      stopped=true;
+      controller.abort();
+      clearInterval(timer);
+    };
+  },[busy,draft.pending,draft.id,owner]);
   const [dialogs,setDialogs]=useState<{id:string;title:string;forum?:boolean}[]|null>(null);
   const [loadingGroups,setLoadingGroups]=useState(false);
   async function showDialogs(){
@@ -105,6 +156,16 @@ export function CampaignEditor({owner,initial,duplicate,ad,connected,recurring,o
   },[]); // eslint-disable-line react-hooks/exhaustive-deps
   const selectedAd=data.announcements.find(a=>a.id===draft.ad);
   const chosen=eligible.filter(d=>draft.targets.includes(d.id));
+  const confirmedCount=progress?.campaignId===draft.id
+    ? chosen.filter(d=>progress.confirmed.includes(d.id)).length
+    : 0;
+  const showRealProgress=draft.mode!=='start' &&
+    progress?.campaignId===draft.id &&
+    chosen.length>0 &&
+    confirmedCount>0;
+  const progressPercent=chosen.length
+    ? Math.min(100,Math.round(confirmedCount/chosen.length*100))
+    : 0;
   const previous=[...data.campaigns].sort((a,b)=>b.createdAt.localeCompare(a.createdAt)).find(c=>c.destinationIds?.some(id=>eligible.some(d=>d.id===id)));
   const previousIds=eligible.filter(d=>previous?.destinationIds.includes(d.id)).map(d=>d.id).slice(0,10);
   const title=(draft.name.trim()||(draft.source==='text'?draft.text.trim().split('\n')[0]:selectedAd?.title)||'Publication').slice(0,90);
@@ -228,9 +289,54 @@ export function CampaignEditor({owner,initial,duplicate,ad,connected,recurring,o
       <p className="nc-recap" data-tour="group-stagger"><strong>{title}</strong><span>{chosen.map(d=>d.name).join(' · ')}</span></p></>}
       </fieldset>
       {(hint||error)&&<p className="nc-notice" role="status">{error||hint} {connected===false&&<Link href="/telegram">Reconnecter Telegram</Link>}</p>}
-      {busy&&<p role="status">Enregistrement en cours… {elapsed>10&&'Nashra attend la confirmation.'}</p>}
+      
+      {busy && <div className="nc-submit-progress" role="status" aria-live="polite" aria-atomic="true">
+        <div className="nc-progress-heading">
+          <span className="nc-progress-spinner" aria-hidden="true" />
+          <div>
+            <strong>{draft.pending ? 'Confirmation de votre campagne' : 'Traitement de votre demande'}</strong>
+            <small>{title} - {chosen.length} destination(s)</small>
+          </div>
+        </div>
+
+        <div className="nc-progress-track" aria-hidden="true"
+    style={showRealProgress?{
+      background:'rgba(128,128,128,0.18)'
+    }:undefined}>
+  <span style={showRealProgress?{
+    animation:'none',
+    transform:'none',
+    width:progressPercent+'%',
+    left:0,
+    transition:'width 350ms ease'
+  }:undefined}/>
+        </div>
+
+        {showRealProgress && (
+    <strong style={{fontSize:13}}>
+      {confirmedCount} / {chosen.length} destinations
+      {' - '}{progressPercent}%
+      <small style={{display:'block',fontWeight:400}}>
+        Au moins une programmation confirmee par destination
+      </small>
+    </strong>
+  )}
+  <div className="nc-progress-meta">
+          <span>Traitement en cours</span>
+          <span>{elapsed} s</span>
+        </div>
+
+        <p>{elapsed >= 45
+          ? 'La confirmation prend plus de temps que prévu. Ne relancez pas cette demande.'
+          : elapsed >= 15
+          ? 'Nashra attend la confirmation du serveur. Merci de patienter.'
+          : 'Enregistrement de votre demande en cours...'}</p>
+
+        <small>Pour éviter les doublons, ne relancez pas cette opération.</small>
+      </div>}
+
       {draft.pending&&!busy&&<p role="status">Cette demande a déjà été transmise. Consultez son suivi avant de poursuivre.</p>}
       <div className="nc-footer modal-actions"><button type="button" className="btn btn-secondary" disabled={busy} onClick={()=>draft.pending||draft.step===1?onClose():change({step:draft.step-1})}>{draft.pending||draft.step===1?'Fermer':'Retour'}</button>
-      <button type="submit" className="btn btn-primary" disabled={busy||(!draft.pending&&(draft.step===1?!sourceOK:draft.step===2?!chosen.length:!!hint))}>{draft.pending?'Retrouver ma campagne':draft.step<3?'Continuer':draft.original?'Appliquer les modifications':draft.mode==='start'?'Publier maintenant':'Programmer'}</button></div>
+      <button type="submit" className="btn btn-primary" disabled={busy||(!draft.pending&&(draft.step===1?!sourceOK:draft.step===2?!chosen.length:!!hint))}>{busy?'Traitement en cours...':draft.pending?'Retrouver ma campagne':draft.step<3?'Continuer':draft.original?'Appliquer les modifications':draft.mode==='start'?'Publier maintenant':'Programmer'}</button></div>
     </form></Modal>;
 }

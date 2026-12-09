@@ -19,7 +19,7 @@ test('067: unconfirmed native Telegram result remains uncertain, not safely bloc
 });
 
 test('067: no added Telegram send, cancel or automatic retry', () => {
-  assert.equal((src.match(/await scheduleWithTelegram\(/g) || []).length, 1);
+  assert.equal((src.match(/\bscheduleOnConnectedTelegram\(/g) || []).length, 1);
   assert.equal((src.match(/await cancelTelegramSchedule\(/g) || []).length, 1);
   assert.doesNotMatch(src, /retryScheduledMessage|resendOnFailure/);
 });

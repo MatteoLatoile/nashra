@@ -22,7 +22,7 @@ test('réparation refuse une destination Telegram altérée',()=>{
 test('reprise bloquée quand futur incertain, même avec reviewed',()=>{
  const resume=route.split("if (body.action === 'resume') {")[1];
  assert.ok(resume);
- assert.ok(resume.indexOf('unsafeFuture') < resume.indexOf('body.reviewed'));
+ assert.ok(resume.indexOf('unsafeFuture') >= 0 && resume.indexOf('if (count > 0)') < resume.indexOf('fillRecurringRule') && !resume.includes('body.reviewed'));
  assert.match(resume,/\['needs_review','processing'\]/);
 });
 test('diagnostic identifie les champs réellement différents',()=>{
@@ -31,12 +31,12 @@ test('diagnostic identifie les champs réellement différents',()=>{
  assert.match(svc,/destinations différentes/);
 });
 test('interface a une réparation avec loader et confirmation',()=>{
- assert.match(ui,/Tenter une réparation manuelle/);
- assert.match(ui,/Réparation…/);
- assert.match(ui,/Réparer sans publier/);
- assert.match(ui,/action:'repair'/);
- assert.match(ui,/action: 'repair_safe'/);
+ assert.match(ui,/Restaurer les réglages/);
+ assert.match(ui,/Mise à jour en cours/);
+ assert.match(ui,/La configuration sera restaurée/);
+ assert.match(ui,/mutate\(help.c,'repair'/);
+ assert.match(ui,/mutate\(row.c,'repair_safe',true\)/);
  assert.match(ui,/safeRepairAttempts\.current\.has\(c\.id\)/);
  assert.match(ui,/isPaused\(c\)/);
- assert.match(ui,/<details className="n46-details">/);
+ assert.match(ui,/<details className="nc-menu">/);
 });

@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { CheckCheck, ChevronDown, CircleHelp, LoaderCircle, RefreshCw } from 'lucide-react';
+import { ArrowRight, CheckCircle2, CircleHelp, LoaderCircle, RefreshCw, ShieldCheck } from 'lucide-react';
 import { useConfirm } from '@/components/confirm-dialog';
 
 export type VerificationJob = {
@@ -9,10 +9,9 @@ export type VerificationJob = {
   last_error?: string | null; telegram_message_id?: number | null;
   telegram_scheduled_ids?: number[] | null; attempted_at?: string | null;
 };
-type Check = { jobId: string; status: 'scheduled' | 'partial' | 'missing' | 'possible' | 'unknown' | 'error'; detail: string };
+type Check = { jobId: string; status: 'scheduled' | 'published' | 'partial' | 'missing' | 'possible' | 'unknown' | 'error'; detail: string };
+type Answer = 'found' | 'absent' | null;
 const reviewStatuses = ['needs_review', 'telegram_scheduled', 'processing'];
-// One browser tab should not launch a Telegram scan for every campaign on every
-// 30-second workspace refresh. Manual checks remain available at all times.
 const AUTO_COOLDOWN_MS = 10 * 60_000;
 const AUTO_WINDOW_MS = 10 * 60_000;
 const MAX_AUTO_CHECKS_PER_WINDOW = 3;
@@ -27,21 +26,10 @@ function claimAutomaticCheck(campaignId: string, now: number): boolean {
   return true;
 }
 const pretty = (date: string) => Number.isFinite(Date.parse(date))
-  ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(date))
-  : 'Date inconnue';
+  ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(date))
+  : 'horaire non disponible';
 
-function readableStatus(job: VerificationJob, checked?: Check): string {
-  if (checked?.status === 'scheduled') return 'Encore programmé sur Telegram';
-  if (checked?.status === 'partial') return 'Présence partielle sur Telegram';
-  if (checked?.status === 'missing') return 'Absent des programmations Telegram';
-  if (checked?.status === 'possible') return 'Correspondance possible';
-  if (checked?.status === 'error') return 'Contrôle impossible';
-  if (checked?.status === 'unknown') return 'État non confirmé';
-  if (job.status === 'processing') return 'Envoi à contrôler';
-  if (Date.parse(job.scheduled_at) < Date.now()) return 'Envoi passé, état inconnu';
-  return 'Programmation à confirmer';
-}
-
+/** Never re-sends messages. Only the API can validate a positive Telegram result. */
 export function ScheduleVerification({ campaignId, jobs, destinations, originalHandles, onChanged }: {
   campaignId: string; jobs: readonly VerificationJob[];
   destinations: Readonly<Record<string, string>>;
@@ -55,37 +43,34 @@ export function ScheduleVerification({ campaignId, jobs, destinations, originalH
   const [resolving, setResolving] = useState<string | null>(null);
   const [results, setResults] = useState<Record<string, Check>>({});
   const [feedback, setFeedback] = useState<{ text: string; error: boolean } | null>(null);
-  const [expanded, setExpanded] = useState(false);
-
-  useEffect(() => {
-    setResults({});
-    setFeedback(null);
-    setExpanded(false);
-    setLastCheckedAt(null);
-  }, [campaignId]);
-
+  const [answer, setAnswer] = useState<Answer>(null);
+  const [step, setStep] = useState(0);
   const affected = useMemo(() => jobs.filter(job =>
     reviewStatuses.includes(job.status) &&
     (job.status !== 'telegram_scheduled' || Date.parse(job.scheduled_at) < Date.now()),
-  ).sort((a, b) => b.scheduled_at.localeCompare(a.scheduled_at)), [jobs]);
+  ).sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at)), [jobs]);
+  const current = affected[Math.min(step, Math.max(0, affected.length - 1))];
+  const checked = current ? results[current.id] : undefined;
+  const busy = checking || resolving !== null;
+  const name = current ? destinations[current.destination_id] || originalHandles?.[current.destination_id] || 'Groupe concerné' : '';
+  const time = current ? Date.parse(current.scheduled_at) : NaN;
+  const manualWindowOpen = Number.isFinite(time) && Date.now() - time >= 30 * 60_000;
+  const protectedInTelegram = checked?.status === 'scheduled' || checked?.status === 'partial';
+  const canResolve = manualWindowOpen && !protectedInTelegram && (!!checked || feedback?.error === true);
 
-  // Background verification is read-only. Limit it to three campaigns per
-  // 10 minutes per browser tab, and only when the calendar is visible.
   useEffect(() => {
-    if (!affected.length) return;
-    if (document.hidden || (typeof navigator !== 'undefined' && !navigator.onLine)) return;
+    setResults({});setFeedback(null);setLastCheckedAt(null);setAnswer(null);setStep(0);
+  }, [campaignId]);
+  useEffect(() => {setAnswer(null);}, [current?.id]);
+  useEffect(() => {
+    if (!affected.length || document.hidden || !navigator.onLine) return;
     const timer = window.setTimeout(() => {
       if (!document.hidden && claimAutomaticCheck(campaignId, Date.now())) void check(true);
-    }, 700);
+    }, 450);
     return () => window.clearTimeout(timer);
-    // A changed count can mean a job was resolved, but cooldown prevents loops.
+    // Only the campaign ID and count determine whether a new read-only check is useful.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [campaignId, affected.length]);
-
-  if (!affected.length) return null;
-
-  const labelFor = (id: string) => destinations[id] || originalHandles?.[id] || 'Destination indisponible';
-  const busy = checking || resolving !== null;
 
   async function request(payload: Record<string, unknown>) {
     const response = await fetch('/api/automation/verify', {
@@ -95,119 +80,80 @@ export function ScheduleVerification({ campaignId, jobs, destinations, originalH
     const json = await response.json() as {
       ok?: boolean; error?: string; message?: string; results?: Check[]; partial?: boolean;
     };
-    if (!response.ok || !json.ok) throw new Error(json.error || 'Vérification indisponible.');
+    if (!response.ok || !json.ok) throw new Error(json.error || 'Nashra ne peut pas vérifier Telegram actuellement.');
     return json;
   }
-
   async function check(automatic = false) {
     if (checkingLock.current || resolving !== null) return;
-    checkingLock.current = true;
-    setChecking(true);
-    setFeedback(null);
+    checkingLock.current = true;setChecking(true);setFeedback(null);
     try {
-      const info = await request({ action: 'check' });
-      const found = info.results ?? [];
-      setResults(Object.fromEntries(found.map(item => [item.jobId, item])));
+      const result = await request({ action: 'check' });
+      setResults(Object.fromEntries((result.results ?? []).map(item => [item.jobId, item])));
       setLastCheckedAt(Date.now());
-      setFeedback({
-        text: info.partial
-          ? 'Contrôle partiel. Certains messages n’ont pas pu être consultés.'
-          : automatic
-            ? 'Contrôle automatique terminé. Les états impossibles à confirmer restent signalés.'
-            : `${found.length} envoi${found.length > 1 ? 's' : ''} contrôlé${found.length > 1 ? 's' : ''}. Le détail apparaît ci-dessous.`,
-        error: false,
-      });
+      if (result.partial) setFeedback({text:'Nashra a pu vérifier seulement une partie des publications. Les autres restent protégées.',error:false});
       await onChanged();
-    } catch (error) {
-      setFeedback({ text: error instanceof Error ? error.message : 'Impossible de consulter Telegram.', error: true });
-    } finally {
-      checkingLock.current = false;
-      setChecking(false);
-    }
+    } catch {
+      setFeedback({text:'Nashra ne peut pas consulter Telegram actuellement. Vous pouvez réessayer sans relancer de publication.',error:true});
+    } finally {checkingLock.current=false;setChecking(false);}
   }
-
-  async function resolve(job: VerificationJob, action: 'mark_sent' | 'mark_not_sent') {
-    if (busy) return;
-    const sent = action === 'mark_sent';
+  async function resolve() {
+    if (!current || !answer || busy || !canResolve) return;
+    const sent = answer === 'found';
     const approved = await confirm({
-      title: sent ? 'Confirmer que le message a été envoyé ?' : 'Confirmer que le message n’a pas été envoyé ?',
+      title: sent ? 'Vous avez retrouvé ce message ?' : 'Vous avez vérifié son absence ? ',
       description: sent
-        ? 'Valide uniquement si tu as retrouvé le message publié dans Telegram. Cette action enregistre ta déclaration et ne publie rien.'
-        : 'Valide uniquement après avoir vérifié Telegram. Cette action met à jour le suivi Nashra : elle ne supprime ni ne renvoie de message Telegram.',
-      item: `${labelFor(job.destination_id)} · ${pretty(job.scheduled_at)}`,
-      confirmText: sent ? 'Oui, je l’ai vu publié' : 'Oui, il n’a pas été envoyé',
-      tone: sent ? 'warning' : 'danger',
+        ? 'Nashra enregistrera votre déclaration. Aucun nouveau message ne sera envoyé.'
+        : 'Ne choisissez cette réponse que si vous avez vérifié la conversation Telegram. Une absence des programmations ne prouve pas à elle seule que le message n’a jamais été publié. Aucun nouvel envoi ne sera effectué.',
+      item: `${name} · ${pretty(current.scheduled_at)}`,
+      confirmText: sent ? 'Oui, je l’ai retrouvé' : 'Oui, j’ai tout vérifié', tone: 'warning',
     });
     if (!approved) return;
-    setResolving(job.id);
-    setFeedback(null);
+    setResolving(current.id);setFeedback(null);
     try {
-      const info = await request({ action, jobId: job.id, confirmed: true });
-      setResults(prev => { const next = { ...prev }; delete next[job.id]; return next; });
-      setFeedback({ text: info.message || 'Suivi mis à jour.', error: false });
+      const result = await request({ action: sent ? 'mark_sent' : 'mark_not_sent', jobId: current.id, confirmed: true });
+      setResults(prev => {const next = {...prev};delete next[current.id];return next;});
+      setAnswer(null);
+      setFeedback({text:result.message || 'Vérification enregistrée, sans nouvel envoi.',error:false});
       await onChanged();
-    } catch (error) {
-      setFeedback({ text: error instanceof Error ? error.message : 'Enregistrement impossible.', error: true });
-    } finally {
-      setResolving(null);
-    }
+    } catch {
+      setFeedback({text:'La confirmation n’a pas été enregistrée. Vérifiez le suivi avant de réessayer.',error:true});
+    } finally {setResolving(null);}
   }
+  if (!affected.length) return <div className="nc-assist-done"><CheckCircle2 size={18}/><p>Les publications nécessitant une vérification ne figurent plus dans le suivi.</p></div>;
 
-  const shown = affected.slice(0, 10);
-
-  return <section className="n48-verification" aria-label="Envois à contrôler" aria-busy={busy}>
-    <div className="n52-verification-summary">
-      <button type="button" className="n52-detail-toggle" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>
-        <span><strong>{affected.length} message{affected.length > 1 ? 's' : ''} à vérifier</strong>
-          <small>{checking ? 'Vérification automatique en cours…' : 'Suivi automatique activé · Aucun renvoi de message'}</small></span>
-        {checking ? <LoaderCircle size={16} className="n48-spin" aria-hidden="true" /> : <ChevronDown size={16} className={expanded ? 'n52-chevron-open' : ''} aria-hidden="true" />}
-      </button>
+  return <section className="nc-assist" aria-label="Résolution guidée" aria-busy={busy}>
+    <div className="nc-assist-progress"><strong>Publication {Math.min(step+1,affected.length)} sur {affected.length}</strong><span>{name}</span></div>
+    <div className="nc-assist-section">
+      <span className="nc-assist-bullet"><ShieldCheck size={18}/></span>
+      <div><h4>1. Nashra vérifie Telegram</h4>
+        <p>{checking?'Recherche en cours, sans envoi de message…':
+          checked?.status==='published'?'Nashra a retrouvé la publication dans Telegram. Aucun renvoi nécessaire.':
+          checked?.status==='scheduled'?'Cette publication apparaît encore dans les messages programmés de Telegram. Nashra ne la renvoie pas.':
+          checked?.status==='partial'?'Telegram montre encore une partie de cette programmation. Nashra ne relance rien.':
+          checked?.status==='missing'?'Elle n’apparaît plus dans les messages programmés. Cela ne permet pas de savoir si elle a déjà été publiée.':
+          checked?.status==='possible'?'Un message similaire pourrait être présent, mais Nashra ne peut pas le confirmer.':
+          checked ?'La vérification automatique n’a pas permis de confirmer le résultat.':'Nashra essaie de retrouver cette publication. Aucun message ne sera envoyé pendant la vérification.'}</p>
+        {!checking&&<button type="button" className="nc-assist-recheck" disabled={busy} onClick={() => void check(false)}><RefreshCw size={15}/> Vérifier à nouveau</button>}
+        {lastCheckedAt&&<small>Dernière vérification : {new Intl.DateTimeFormat('fr-FR',{hour:'2-digit',minute:'2-digit'}).format(lastCheckedAt)}</small>}
+      </div>
     </div>
-    {expanded && <div className="n52-verification-detail">
-      <button type="button" className="n48-verify-btn" disabled={busy} onClick={() => void check(false)}>
-        {checking ? <LoaderCircle size={15} className="n48-spin" aria-hidden="true" /> : <RefreshCw size={15} aria-hidden="true" />}
-        {checking ? 'Vérification en cours…' : 'Vérifier maintenant'}
-      </button>
-      {lastCheckedAt && <p className="n48-job-hint" role="status">Dernier contrôle : {new Intl.DateTimeFormat('fr-FR', { hour: '2-digit', minute: '2-digit' }).format(lastCheckedAt)}</p>}
-    <div className="n48-job-list">
-      {shown.map(job => {
-        const checked = results[job.id];
-        const ids = Array.isArray(job.telegram_scheduled_ids) && job.telegram_scheduled_ids.length
-          ? job.telegram_scheduled_ids
-          : typeof job.telegram_message_id === 'number' ? [job.telegram_message_id] : [];
-        const canResolve = Number.isFinite(Date.parse(job.scheduled_at)) &&
-          Date.now() - Date.parse(job.scheduled_at) >= 30 * 60_000 &&
-          checked?.status !== 'scheduled' && checked?.status !== 'partial';
-        const resolvingThis = resolving === job.id;
-        return <div className="n48-job" key={job.id}>
-          <div className="n48-job-top"><strong>{labelFor(job.destination_id)}</strong><span>{readableStatus(job, checked)}</span></div>
-          <p className="n48-job-time">Prévu le {pretty(job.scheduled_at)}</p>
-          {checked && <p className="n48-job-check"><CircleHelp size={15} aria-hidden="true" />{checked.detail}</p>}
-          {!checked && job.status === 'needs_review' &&
-            <p className="n48-job-hint">Nashra ne peut pas garantir que ce message a été annulé. Vérifie les messages programmés de ce groupe dans Telegram.</p>}
-          {resolvingThis && <p className="n48-progress" role="status"><LoaderCircle size={15} className="n48-spin" aria-hidden="true" />Enregistrement de ta confirmation…</p>}
-          {canResolve && <div className="n48-job-actions">
-            <button type="button" disabled={busy} onClick={() => void resolve(job, 'mark_sent')}>
-              {resolvingThis ? <LoaderCircle size={14} className="n48-spin" /> : <CheckCheck size={14} />}
-              Marquer comme envoyé
-            </button>
-            <button type="button" disabled={busy} onClick={() => void resolve(job, 'mark_not_sent')}>Marquer comme non envoyé</button>
-          </div>}
-          {!canResolve && <p className="n48-job-hint">
-            {checked?.status === 'scheduled' || checked?.status === 'partial'
-              ? 'Ce message apparaît encore, entièrement ou en partie, dans Telegram. Ne le marque pas comme envoyé.'
-              : 'Les confirmations manuelles sont disponibles 30 minutes après l’heure prévue.'}
-          </p>}
-          <details className="n48-job-details"><summary><ChevronDown size={13} /> Informations techniques</summary>
-            <p>{ids.length ? `Identifiant${ids.length > 1 ? 's' : ''} Telegram : ${ids.join(', ')}` : 'Identifiant Telegram non enregistré.'}</p>
-            {job.last_error && <p>Dernière information : {job.last_error}</p>}
-            <p>Une déclaration manuelle modifie uniquement le suivi Nashra.</p>
-          </details>
-        </div>;
-      })}
-    </div>
-    {affected.length > 10 && <p className="n48-job-hint">Affichage limité à 10 messages. Les autres restent enregistrés dans Nashra.</p>}
+    {!checking&&!protectedInTelegram&&<div className="nc-assist-section">
+      <span className="nc-assist-bullet"><CircleHelp size={18}/></span>
+      <div><h4>2. Si besoin, vérifiez dans Telegram</h4>
+        <ol><li>Ouvrez Telegram et la conversation <strong>« {name} »</strong>.</li>
+          <li>{Number.isFinite(time)&&time>Date.now()?'Ouvrez ses messages programmés.':'Regardez les messages autour du'} <strong>{pretty(current.scheduled_at)}</strong>.</li>
+          <li>Revenez ici et indiquez ce que vous avez réellement constaté.</li></ol>
+        {!manualWindowOpen&&<p className="nc-assist-warning">La confirmation manuelle sera disponible 30 minutes après l’heure prévue. Ce délai protège contre les doublons.</p>}
+        {canResolve&&<fieldset className="nc-assist-answers"><legend>Que constatez-vous dans Telegram ?</legend>
+          <label><input type="radio" name={'found-'+current.id} checked={answer==='found'} onChange={()=>setAnswer('found')}/> J’ai retrouvé le message publié</label>
+          <label><input type="radio" name={'found-'+current.id} checked={answer==='absent'} onChange={()=>setAnswer('absent')}/> J’ai vérifié qu’il n’a pas été publié</label>
+          <button type="button" className="nc-main-action" disabled={!answer||busy} onClick={()=>void resolve()}>
+            {resolving?<LoaderCircle size={16} className="n48-spin"/>:null} Enregistrer ma vérification <ArrowRight size={15}/>
+          </button></fieldset>}
+      </div>
     </div>}
-    {feedback && (feedback.error || expanded) && <p className={`n48-feedback${feedback.error ? ' n48-feedback-error' : ''}`} role="status" aria-live="polite">{feedback.text}</p>}
+    {protectedInTelegram&&<p className="nc-assist-warning">La programmation est toujours présente dans Telegram. Ne créez pas une nouvelle campagne identique.</p>}
+    {affected.length>1&&<div className="nc-assist-navigation"><button type="button" disabled={step===0||busy} onClick={()=>setStep(v=>v-1)}>Précédent</button><button type="button" disabled={step>=affected.length-1||busy} onClick={()=>setStep(v=>v+1)}>Message suivant <ArrowRight size={16}/></button></div>}
+    {feedback&&<p className={`nc-assist-feedback ${feedback.error?'nc-assist-warning':''}`} role="status" aria-live="polite">{feedback.text}</p>}
   </section>;
 }

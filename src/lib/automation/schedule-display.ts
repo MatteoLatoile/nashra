@@ -37,11 +37,13 @@ export function scheduleView(input: {
     explanation: 'Connexion impossible : actualisez pour connaître l’état des publications Telegram.', attention: true };
   if (paused && confirmedFuture) return { ...base, label: 'Arrêt à vérifier', tone: 'warn',
     explanation: 'La répétition est arrêtée dans Nashra, mais des messages futurs restent enregistrés comme programmés sur Telegram. Vérifiez-les avant de considérer la pause comme complète.', attention: true };
-  if (uncertain || processing || staleScheduled) return { ...base, label: 'À vérifier', tone: 'warn',
+  if (uncertain || processing || (staleScheduled && !recurring)) return { ...base, label: 'À vérifier', tone: 'warn',
     explanation: paused ? 'Nashra est en pause, mais certains envois ont un résultat incertain. Vérifiez-les dans Telegram.'
       : 'Certains messages sont en cours, incertains ou passés sans confirmation. Vérifiez Telegram avant de relancer.', attention: true };
   if (failed) return { ...base, label: 'Échec à consulter', tone: 'warn',
     explanation: 'Au moins une publication a été bloquée ou a échoué. Consultez les détails avant de reprogrammer.', attention: true };
+  if (staleScheduled && !paused) return { ...base, label:'Vérification automatique', tone:'neutral',
+    explanation:'Telegram a accepté la programmation. Nashra recherche la confirmation dans l’historique.', attention:false };
   if (paused) return { ...base, label: 'En pause', tone: 'neutral', explanation: ruleProblem || null, attention: Boolean(ruleProblem) };
   if (recurring && !recurringEnabled) return { ...base, label: 'Moteur arrêté', tone: 'warn',
     explanation: 'Le renouvellement des répétitions est désactivé. Les messages déjà programmés sur Telegram peuvent toujours partir.', attention: true };

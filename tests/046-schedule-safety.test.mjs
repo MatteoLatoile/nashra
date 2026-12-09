@@ -4,16 +4,15 @@ import { readFileSync } from 'node:fs';
 
 const source = name => readFileSync(new URL(`../${name}`, import.meta.url), 'utf8');
 
-test('Les badges techniques ne dominent plus les cartes de programmation', () => {
+test('La page principale montre une seule action et garde le diagnostic hors de la vue', () => {
   const page = source('src/app/(dashboard)/campagnes/page.tsx');
-  assert.match(page, /scheduleView\(/);
-  assert.match(page, /<Badge tone=\{state\.tone\}>/);
-  assert.match(page, /Pause à confirmer/);
-  assert.match(page, /<details className="n46-details">/);
-  assert.match(page, /state\.attention && <div className="n52-compact-warning"/);
-  assert.match(page, /<ScheduleVerification campaignId=\{c\.id\}/);
-  assert.match(page, /Voir les détails techniques/);
-  assert.doesNotMatch(page, /notices\.map\(n => <span/);
+  assert.match(page, /campaignStatus\(/);
+  assert.match(page, /nc-service nc-service-warn/);
+  assert.match(page, /nc-campaign-bottom/);
+  assert.match(page, /help\.state\.action==='verify'&&<ScheduleVerification/);
+  assert.match(page, /<details className="nc-menu">/);
+  assert.match(page, /Détails pour le support/);
+  assert.doesNotMatch(page, /<Badge tone=/);
 });
 
 test('Pause et suppression ciblent la destination Telegram mémorisée, pas la destination modifiée', () => {
@@ -35,10 +34,10 @@ test('Les envois futurs incertains empêchent une suppression faussement réussi
   assert.match(api, /annulation Telegram n’a pas pu être vérifiée/);
 });
 
-test('La reprise après incertitude nécessite une déclaration explicite de vérification', () => {
+test('La reprise après incertitude reste bloquée jusqu’à la résolution du suivi', () => {
   const page = source('src/app/(dashboard)/campagnes/page.tsx');
-  assert.match(page, /J’ai vérifié, reprendre/);
-  assert.match(page, /reviewed: existingRecurring && action === 'resume' && reviewedInTelegram/);
+  assert.match(page, /action==='resume'&&!row\?\.state.resume/);
+  assert.match(page, /state.resume&&<button/);
 });
 
 test('Le correctif de quotas 045 est strictement typé sans any', () => {

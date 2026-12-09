@@ -123,19 +123,52 @@ export async function fillRecurringRule(rule: RecurringRule, limit = MAX_PER_RUN
       for (const item of options) {
         if (result.scheduled >= Math.min(limit, MAX_PER_RUN) || fatal) break;
         if (Date.now() + MIN_FUTURE_MS >= Date.parse(item.scheduledAt)) continue;
-        // Refresh the server-controlled status: pause must stop new Telegram calls.
-        const { data: fresh } = await store.from('nashra_recurring_rules').select('status').eq('id',rule.id).single();
-        if (fresh?.status !== 'active') break;
-        const { data: found, error: lookupErr } = await store.from('delivery_queue').select('id')
-          .eq('user_id',rule.user_id).eq('job_key',item.key).maybeSingle();
-        if (lookupErr) { result.problem = 'Vérification des doublons indisponible.'; break; }
-        if (found) { result.existing++; continue; }
+        // Independent read-only checks run concurrently.
         const midnight = new Date(item.scheduledAt).toISOString().slice(0,10);
-        const { count, error: countError } = await store.from('delivery_queue').select('id',{ count:'exact', head:true })
-          .eq('user_id',rule.user_id).gte('scheduled_at',midnight+'T00:00:00.000Z')
-          .lt('scheduled_at',new Date(Date.parse(midnight+'T00:00:00.000Z')+86_400_000).toISOString());
-        if (countError) { result.problem = 'Garde-fou quotidien indisponible.'; break; }
-        if ((count ?? 0) >= DAILY_CAP) { result.problem = 'Plafond quotidien de sécurité atteint : d’autres groupes ne sont pas encore programmés.'; break; }
+
+        const [
+          {data:fresh,error:freshError},
+          {data:found,error:lookupErr},
+          {count,error:countError}
+        ] = await Promise.all([
+          store.from('nashra_recurring_rules')
+            .select('status').eq('id',rule.id).single(),
+
+          store.from('delivery_queue').select('id')
+            .eq('user_id',rule.user_id)
+            .eq('job_key',item.key).maybeSingle(),
+
+          store.from('delivery_queue')
+            .select('id',{count:'exact',head:true})
+            .eq('user_id',rule.user_id)
+            .gte('scheduled_at',midnight+'T00:00:00.000Z')
+            .lt('scheduled_at',new Date(
+              Date.parse(midnight+'T00:00:00.000Z')+86_400_000
+            ).toISOString())
+        ]);
+
+        if(freshError || fresh?.status!=='active') break;
+
+        if(lookupErr){
+          result.problem='Verification des doublons indisponible.';
+          break;
+        }
+
+        if(found){
+          result.existing++;
+          continue;
+        }
+
+        if(countError || count===null){
+          result.problem='Garde-fou quotidien indisponible.';
+          break;
+        }
+
+        if(count>=DAILY_CAP){
+          result.problem='Plafond quotidien de securite atteint.';
+          break;
+        }
+
         let booking: { id: string; created: boolean };
         try {
           booking = await reserveSendWithOrigin({ userId:rule.user_id, key:item.key,

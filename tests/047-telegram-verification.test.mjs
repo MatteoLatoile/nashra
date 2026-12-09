@@ -27,15 +27,14 @@ test('Les décisions manuelles sont authentifiées, explicites et réservées au
   assert.match(api,/\.eq\('status',job\.status\)/);
   assert.match(api,/status=sent\?'sent':'cancelled'/);
 });
-test('Les cartes indiquent groupe, heure, identifiant Telegram et actions explicites',()=>{
+test('La vérification de campagne guide une seule destination à la fois',()=>{
   const ui=src('src/components/schedule-verification.tsx');
   const page=src('src/app/(dashboard)/campagnes/page.tsx');
   const queue=src('src/app/api/automation/queue/route.ts');
-  assert.match(ui,/Telegram : \$\{ids\.join/);
-  assert.match(ui,/Marquer comme envoyé/);
-  assert.match(ui,/Marquer comme non envoyé/);
-  assert.match(ui,/Vérifier maintenant/);
-  assert.match(ui,/expanded && <div className="n52-verification-detail"/);
+  assert.match(ui,/Publication \{Math\.min\(step\+1,affected\.length\)\} sur/);
+  assert.match(ui,/J’ai retrouvé le message publié/);
+  assert.match(ui,/J’ai vérifié qu’il n’a pas été publié/);
+  assert.match(ui,/Vérifier à nouveau/);
   assert.match(ui,/claimAutomaticCheck\(campaignId, Date\.now\(\)\)/);
   assert.match(page,/ScheduleVerification/);
   assert.match(queue,/telegram_scheduled_ids/);

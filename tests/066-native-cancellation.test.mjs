@@ -16,6 +16,6 @@ test('066: a reservation is released only after confirmed SQL transition', () =>
 });
 
 test('066: no additional Telegram publish or scheduling calls', () => {
-  assert.equal((src.match(/await scheduleWithTelegram\(/g) || []).length, 1);
+  assert.equal((src.match(/\bscheduleOnConnectedTelegram\(/g) || []).length, 1);
   assert.equal((src.match(/await cancelTelegramSchedule\(/g) || []).length, 1);
 });

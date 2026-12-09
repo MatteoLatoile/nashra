@@ -9,6 +9,7 @@ import {useApp,type Campaign,type AppData} from '@/lib/store';
 import {campaignStatus,type Job,type Rule} from '@/lib/automation/campaign-status';
 import {CampaignEditor,draftKey} from './editor';
 import './campaigns.css';
+import './campaigns-v2.css';
 
 type Snapshot={owner:string;jobs:Job[];rules:Rule[];enabled:boolean;connected:boolean|null;complete:boolean};
 type Editor={initial?:Campaign;duplicate?:Campaign;ad?:string};
@@ -43,11 +44,19 @@ export default function CampaignsPage(){
   const [draftAvailable,setDraftAvailable]=useState(false);
   const lock=useRef(false);
   const requestVersion=useRef(0);
+  const refreshInFlight=useRef<Promise<void>|null>(null);
+  const editorOpen=useRef(false);
+  editorOpen.current=!!editor;
   const safeRepairAttempts=useRef(new Set<string>());
   const autoCheckTimes=useRef(new Map<string,number>());
   const autoCheckWindow=useRef<number[]>([]);
   const autoCheckBusy=useRef(false);
   const refresh=useCallback(async()=>{
+    if(refreshInFlight.current) {
+      await refreshInFlight.current;
+    }
+    if(refreshInFlight.current) return refreshInFlight.current;
+    const task=(async()=>{
     const version=++requestVersion.current;
     try{
       const [first,rec,account]=await Promise.all([get('/api/automation/campaigns'),get('/api/automation/recurring'),
@@ -61,11 +70,25 @@ export default function CampaignsPage(){
       }
       if(version===requestVersion.current)setSnapshot({owner:first.owner,jobs,rules:rec.rules,enabled:rec.enabled,connected:account.connected,complete:true});
     }catch{if(version===requestVersion.current)setSnapshot(s=>({...s,complete:false}));}
+    })();
+    refreshInFlight.current=task;
+    try{
+      await task;
+    }finally{
+      if(refreshInFlight.current===task)refreshInFlight.current=null;
+    }
   },[]);
   useEffect(()=>{
     if(!cloudMode)return;
     void refresh();
-    const visible=()=>{if(!document.hidden)void refresh();};
+    const visible=()=>{
+      if(!document.hidden &&
+         navigator.onLine &&
+         !editorOpen.current &&
+         !refreshInFlight.current &&
+         !autoCheckBusy.current &&
+         !lock.current)void refresh();
+    };
     const timer=setInterval(visible,30000);
     document.addEventListener('visibilitychange',visible);
     return()=>{requestVersion.current++;clearInterval(timer);document.removeEventListener('visibilitychange',visible);};
@@ -125,7 +148,7 @@ export default function CampaignsPage(){
   // Proactive, read-only reconciliation: never creates or re-sends a Telegram message.
   // At most three calls per 10 minutes, one per campaign during that window.
   useEffect(()=>{
-    if(!snapshot.complete||snapshot.connected!==true||syncStatus!=='synced'||editor||autoCheckBusy.current||
+    if(!snapshot.complete||snapshot.connected!==true||syncStatus!=='synced'||editor||resolution||lock.current||autoCheckBusy.current||
       typeof document==='undefined'||document.hidden||!navigator.onLine)return;
     const now=Date.now();
     autoCheckWindow.current=autoCheckWindow.current.filter(t=>now-t<600_000);
@@ -147,7 +170,7 @@ export default function CampaignsPage(){
       finally{autoCheckBusy.current=false;}
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  },[snapshot.complete,snapshot.connected,snapshot.jobs,rows,syncStatus,editor,refresh]);
+  },[snapshot.complete,snapshot.connected,snapshot.jobs,rows,syncStatus,editor,resolution,refresh]);
   const selected=rows.find(r=>r.c.id===detail);
   const help=rows.find(r=>r.c.id===resolution);
   const editChoice=rows.find(r=>r.c.id===editOptions);
